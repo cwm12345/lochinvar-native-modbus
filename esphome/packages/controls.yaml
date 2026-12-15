@@ -202,7 +202,7 @@ script:
       # Pump block r1600-r1609, CRC r1610: read it, check the CRC, change one register, one write.
       - if:
           condition:
-            Nonelambda: |-
+            lambda: |-
               return id(ctl_pending_reg) == 1608;
           then:
             - modbus_client.read_holding_registers:
@@ -235,7 +235,7 @@ script:
                       id(ctl_write_a) = v;
                   - if:
                       condition:
-                        Nonelambda: |-
+                        lambda: |-
                           return id(ctl_write_a).size() == 11;
                       then:
                         - modbus_client.write_multiple_registers:
@@ -307,7 +307,7 @@ script:
                       ESP_LOGI("controls", "r%d: writing r1152-r1218 then r1219-r1284, CRC %u", r, v[132]);
                   - if:
                       condition:
-                        Nonelambda: |-
+                        lambda: |-
                           return id(ctl_write_a).size() == 67 && id(ctl_write_b).size() == 66;
                       then:
                         - modbus_client.write_multiple_registers:
