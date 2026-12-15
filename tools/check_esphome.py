@@ -23,6 +23,17 @@ WRITE_KEYS = {"custom_command", "write_lambda", "use_write_multiple", "write_mul
 # switches and its own WHITELIST table, and only to these registers. Never high limits, fans, ignition or freeze.
 CONTROLS = ESPHOME / "packages" / "controls.yaml"
 CONTROL_REGISTERS = {1163, 1164, 1165, 1166, 1167, 1252, 1262, 1286, 1287, 1288, 1289, 1608, 1700}
+# The modbus_client actions that send something other than a function 03 read. In controls.yaml a write's
+# start_address is a block start (whole-block CRC writes) or the whitelisted register controls_write
+# checked and left in ctl_pending_reg. Nowhere else may write at all.
+CLIENT_WRITES = {"modbus_client.write_single_register", "modbus_client.write_multiple_registers",
+                 "modbus_client.write_single_coil", "modbus_client.write_multiple_coils",
+                 "modbus_client.read_write_multiple_registers", "modbus_client.send"}
+CLIENT_READS = {"modbus_client.read_holding_registers"}
+BLOCK_STARTS = {1152, 1219, 1600}
+PENDING = "<lambda return id(ctl_pending_reg);>"
+# C++ that would write around the checks above.
+RAW_WRITE = re.compile(r"ModbusCommandItem|create_write|queue_pdu|write_single_register\(|write_multiple_registers\(")
 
 
 class Loader(yaml.SafeLoader):
@@ -42,6 +53,41 @@ def known_addresses(regmap):
             for a in base + entry.get("mirrors", []):
                 addrs[a] = entry
     return addrs
+
+
+def client_actions(node):
+    """Every modbus_client.* action anywhere in a config, as (name, settings)."""
+    if isinstance(node, dict):
+        for k, v in node.items():
+            if isinstance(k, str) and k.startswith("modbus_client"):
+                yield k, v
+            yield from client_actions(v)
+    elif isinstance(node, list):
+        for item in node:
+            yield from client_actions(item)
+
+
+def check_client(path, cfg):
+    """modbus_client may only read holding registers, except controls.yaml's checked writes."""
+    errors = []
+    if "modbus_client" in cfg:
+        errors.append("a bare modbus_client device is not allowed (lambdas could write through it)")
+    if RAW_WRITE.search(path.read_text()):
+        errors.append("C++ write call in a lambda; writes go through the modbus_client actions only")
+    for name, conf in client_actions(cfg):
+        if name in CLIENT_READS:
+            continue
+        if path != CONTROLS or name not in CLIENT_WRITES - {"modbus_client.send", "modbus_client.write_single_coil",
+                                                            "modbus_client.write_multiple_coils",
+                                                            "modbus_client.read_write_multiple_registers"}:
+            errors.append(f"{name} is not allowed here (read-only)")
+            continue
+        start = conf.get("start_address")
+        if name == "modbus_client.write_multiple_registers" and start not in BLOCK_STARTS:
+            errors.append(f"{name}: start_address {start} is not a checksummed block start")
+        if name == "modbus_client.write_single_register" and start != PENDING:
+            errors.append(f"{name}: start_address must be the checked id(ctl_pending_reg), not {start}")
+    return errors
 
 
 def check_controls(path, cfg):
@@ -70,6 +116,7 @@ def check_config(path, cfg, known):
     errors = []
     if path == CONTROLS:
         errors += check_controls(path, cfg)
+    errors += check_client(path, cfg)
     for comp in cfg:
         if comp in WRITE_COMPONENTS and path != CONTROLS:
             errors.append(f"write-capable component present: {comp}")

@@ -27,19 +27,11 @@
 #     value asked for.
 #   - A block whose CRC doesn't check out on read is not written.
 #
-# Reply lengths (see "Reply length" in boiler.yaml): this package's reads return 134 (r1152-r1218),
-# 142 (r1219-r1289), 22 (r1600-r1610) and 2 (r1700) bytes. Only r1700 shares a length with a package read,
-# and that one reads the same register, so a crossed reply carries the same value.
+# Reply routing: the modbus_client actions get their own replies from the hub, so the reply-length rule in
+# boiler.yaml ("Reply length") doesn't apply to them.
 #
-# ESPHome: uses ModbusCommandItem, deprecated in 2026.9 and due to be removed in 2027.3. Port before then.
-
-modbus_controller:
-  # One-shot reads and writes only; it polls nothing itself.
-  - id: boiler_controls
-    modbus_id: boiler_modbus
-    address: 1
-    update_interval: never
-    max_cmd_retries: 1
+# ESPHome: reads and writes go through the modbus_client actions (2026.9+). Each action is its own device on
+# the hub, which routes its reply back to it alone.
 
 globals:
   # Last good read of r1152-r1289 (138 registers) and r1600-r1610 (11), for the numbers' states.
@@ -47,46 +39,71 @@ globals:
     type: std::vector<uint16_t>
   - id: ctl_pump
     type: std::vector<uint16_t>
+  # Working buffers: the first half of a main-block read (one for refresh, one for writes), and the two
+  # halves of a block about to be written.
+  - id: ctl_part
+    type: std::vector<uint16_t>
+  - id: ctl_wpart
+    type: std::vector<uint16_t>
+  - id: ctl_write_a
+    type: std::vector<uint16_t>
+  - id: ctl_write_b
+    type: std::vector<uint16_t>
+  # The write in progress (register 0 = none). The reply handlers run after the script has moved on and
+  # can't see its parameters, so controls_write leaves them here, only after the whitelist check passes.
+  - id: ctl_pending_reg
+    type: int
+    initial_value: "0"
+  - id: ctl_pending_val
+    type: int
+    initial_value: "0"
 
 script:
   # Read every register the controls show, then publish them. Runs every minute and after each write.
+  # Each modbus_client action is its own device on the hub, so its reply comes back to it alone.
   - id: controls_refresh
-    mode: queued
+    mode: single
     then:
       - lambda: |-
-          using esphome::modbus_controller::ModbusCommandItem;
-          auto *ctl = id(boiler_controls);
-          auto part = std::make_shared<std::vector<uint16_t>>();
-          auto words = [](std::span<const uint8_t> d) {
-            std::vector<uint16_t> w;
-            for (size_t i = 0; i + 1 < d.size(); i += 2) w.push_back((uint16_t(d[i]) << 8) | d[i + 1]);
-            return w;
-          };
-          ctl->queue_command(ModbusCommandItem::create_read_command(ctl, esphome::modbus::EntityType::HOLDING, 1152, 67,
-              [part, words](auto, uint16_t, std::span<const uint8_t> d) {
-                part->clear();
-                if (d.size() == 134) *part = words(d);
-              }));
-          ctl->queue_command(ModbusCommandItem::create_read_command(ctl, esphome::modbus::EntityType::HOLDING, 1219, 71,
-              [part, words](auto, uint16_t, std::span<const uint8_t> d) {
-                if (d.size() != 142 || part->size() != 67) return;
-                auto all = *part;
-                auto rest = words(d);
-                all.insert(all.end(), rest.begin(), rest.end());
+          id(ctl_part).clear();
+      - modbus_client.read_holding_registers:
+          modbus_id: boiler_modbus
+          address: 1
+          start_address: 1152
+          count: 67
+          on_response:
+            - lambda: |-
+                if (values.size() == 67) id(ctl_part).assign(values.begin(), values.end());
+      - modbus_client.read_holding_registers:
+          modbus_id: boiler_modbus
+          address: 1
+          start_address: 1219
+          count: 71
+          on_response:
+            - lambda: |-
+                if (values.size() != 71 || id(ctl_part).size() != 67) return;
+                std::vector<uint16_t> all = id(ctl_part);
+                all.insert(all.end(), values.begin(), values.end());
                 id(ctl_main) = all;
                 id(controls_publish).execute();
-              }));
-          ctl->queue_command(ModbusCommandItem::create_read_command(ctl, esphome::modbus::EntityType::HOLDING, 1600, 11,
-              [words](auto, uint16_t, std::span<const uint8_t> d) {
-                if (d.size() != 22) return;
-                id(ctl_pump) = words(d);
+      - modbus_client.read_holding_registers:
+          modbus_id: boiler_modbus
+          address: 1
+          start_address: 1600
+          count: 11
+          on_response:
+            - lambda: |-
+                if (values.size() != 11) return;
+                id(ctl_pump).assign(values.begin(), values.end());
                 id(controls_publish).execute();
-              }));
-          ctl->queue_command(ModbusCommandItem::create_read_command(ctl, esphome::modbus::EntityType::HOLDING, 1700, 1,
-              [](auto, uint16_t, std::span<const uint8_t> d) {
-                if (d.size() != 2) return;
-                id(ctl_vacation).publish_state(d[1] != 0);
-              }));
+      - modbus_client.read_holding_registers:
+          modbus_id: boiler_modbus
+          address: 1
+          start_address: 1700
+          count: 1
+          on_response:
+            - lambda: |-
+                if (values.size() == 1) id(ctl_vacation).publish_state(values[0] != 0);
 
   - id: controls_publish
     mode: queued
@@ -131,7 +148,6 @@ script:
       raw: int
     then:
       - lambda: |-
-          using esphome::modbus_controller::ModbusCommandItem;
           // WHITELIST: register, lowest raw, highest raw. Nothing else is ever written.
           struct Allowed { int reg, lo, hi; };
           static const Allowed WHITELIST[] = {
@@ -152,72 +168,172 @@ script:
           bool ok = false;
           for (const auto &a : WHITELIST)
             if (a.reg == reg && raw >= a.lo && raw <= a.hi) ok = true;
-          if (!ok) {
-            ESP_LOGW("controls", "refused: r%d = %d is not on the whitelist or out of range", reg, raw);
-            return;
-          }
-          auto *ctl = id(boiler_controls);
-          auto words = [](std::span<const uint8_t> d) {
-            std::vector<uint16_t> w;
-            for (size_t i = 0; i + 1 < d.size(); i += 2) w.push_back((uint16_t(d[i]) << 8) | d[i + 1]);
-            return w;
-          };
-          // CRC-16/MODBUS over the registers, each fed low byte first (what the control stores).
-          auto crc16 = [](const std::vector<uint16_t> &v, size_t n) {
-            uint16_t c = 0xFFFF;
-            for (size_t i = 0; i < n; i++)
-              for (uint8_t x : {uint8_t(v[i] & 0xFF), uint8_t(v[i] >> 8)}) {
-                c ^= x;
-                for (int b = 0; b < 8; b++) c = (c & 1) ? (c >> 1) ^ 0xA001 : c >> 1;
-              }
-            return c;
-          };
-          const uint16_t r = (uint16_t) reg, val = (uint16_t) raw;
+          id(ctl_pending_reg) = ok ? reg : 0;
+          id(ctl_pending_val) = ok ? raw : 0;
+          id(ctl_write_a).clear();
+          id(ctl_write_b).clear();
+          id(ctl_wpart).clear();
+          if (!ok) ESP_LOGW("controls", "refused: r%d = %d is not on the whitelist or out of range", reg, raw);
+          else ESP_LOGI("controls", "writing r%d = %d", reg, raw);
 
-          if ((r >= 1286 && r <= 1289) || r == 1700) {  // plain registers
-            ESP_LOGI("controls", "writing r%u = %u (function 06)", r, val);
-            ctl->queue_command(ModbusCommandItem::create_write_single_command(ctl, r, val));
-            return;
-          }
+      # Plain registers: one function 06 write.
+      - if:
+          condition:
+            lambda: |-
+              int r = id(ctl_pending_reg);
+              return (r >= 1286 && r <= 1289) || r == 1700;
+          then:
+            - modbus_client.write_single_register:
+                modbus_id: boiler_modbus
+                address: 1
+                start_address: !lambda "return id(ctl_pending_reg);"
+                value: !lambda "return id(ctl_pending_val);"
+                on_response:
+                  - lambda: |-
+                      ESP_LOGI("controls", "write acknowledged");
+                on_error:
+                  - lambda: |-
+                      ESP_LOGW("controls", "write refused by the boiler (exception %d)", (int) exception_code);
+                on_no_response:
+                  then:
+                    - lambda: |-
+                        ESP_LOGW("controls", "write: no reply");
 
-          if (r >= 1600) {  // pump block r1600-r1609, CRC r1610: one write
-            ctl->queue_command(ModbusCommandItem::create_read_command(ctl, esphome::modbus::EntityType::HOLDING, 1600, 11,
-                [ctl, words, crc16, r, val](auto, uint16_t, std::span<const uint8_t> d) {
-                  if (d.size() != 22) { ESP_LOGW("controls", "r%u: pump block read failed, not writing", r); return; }
-                  auto v = words(d);
-                  if (crc16(v, 10) != v[10]) { ESP_LOGW("controls", "r%u: pump block CRC doesn't check out, not writing", r); return; }
-                  v[r - 1600] = val;
-                  v[10] = crc16(v, 10);
-                  ESP_LOGI("controls", "writing r%u = %u: r1600-r1610 in one function 16 write, CRC %u", r, val, v[10]);
-                  ctl->queue_command(ModbusCommandItem::create_write_multiple_command(ctl, 1600, 11, v));
-                }));
-            return;
-          }
+      # Pump block r1600-r1609, CRC r1610: read it, check the CRC, change one register, one write.
+      - if:
+          condition:
+            Nonelambda: |-
+              return id(ctl_pending_reg) == 1608;
+          then:
+            - modbus_client.read_holding_registers:
+                modbus_id: boiler_modbus
+                address: 1
+                start_address: 1600
+                count: 11
+                on_response:
+                  - lambda: |-
+                      // CRC-16/MODBUS over the first n registers, each fed low byte first (what the control stores).
+                      auto lochinvar_crc16 = [](const std::vector<uint16_t> &w, size_t n) {
+                        uint16_t c = 0xFFFF;
+                        for (size_t i = 0; i < n; i++)
+                          for (uint8_t x : {uint8_t(w[i] & 0xFF), uint8_t(w[i] >> 8)}) {
+                            c ^= x;
+                            for (int b = 0; b < 8; b++) c = (c & 1) ? (c >> 1) ^ 0xA001 : c >> 1;
+                          }
+                        return c;
+                      };
+                      int r = id(ctl_pending_reg);
+                      if (r < 1600 || r > 1609 || values.size() != 11) return;
+                      std::vector<uint16_t> v(values.begin(), values.end());
+                      if (lochinvar_crc16(v, 10) != v[10]) {
+                        ESP_LOGW("controls", "r%d: pump block CRC doesn't check out, not writing", r);
+                        return;
+                      }
+                      v[r - 1600] = (uint16_t) id(ctl_pending_val);
+                      v[10] = lochinvar_crc16(v, 10);
+                      ESP_LOGI("controls", "r%d: writing r1600-r1610 in one function 16 write, CRC %u", r, v[10]);
+                      id(ctl_write_a) = v;
+                  - if:
+                      condition:
+                        Nonelambda: |-
+                          return id(ctl_write_a).size() == 11;
+                      then:
+                        - modbus_client.write_multiple_registers:
+                            modbus_id: boiler_modbus
+                            address: 1
+                            start_address: 1600
+                            values: !lambda "return id(ctl_write_a);"
+                            on_response:
+                              - lambda: |-
+                                  ESP_LOGI("controls", "pump block write acknowledged");
+                            on_error:
+                              - lambda: |-
+                                  ESP_LOGW("controls", "pump block write refused (exception %d)", (int) exception_code);
+                on_error:
+                  - lambda: |-
+                      ESP_LOGW("controls", "pump block read failed, not writing");
+                on_no_response:
+                  then:
+                    - lambda: |-
+                        ESP_LOGW("controls", "pump block read: no reply, not writing");
 
-          // Main block r1152-r1283, CRC r1284: read it whole, then two writes back to back.
-          auto part = std::make_shared<std::vector<uint16_t>>();
-          ctl->queue_command(ModbusCommandItem::create_read_command(ctl, esphome::modbus::EntityType::HOLDING, 1152, 67,
-              [part, words](auto, uint16_t, std::span<const uint8_t> d) {
-                part->clear();
-                if (d.size() == 134) *part = words(d);
-              }));
-          ctl->queue_command(ModbusCommandItem::create_read_command(ctl, esphome::modbus::EntityType::HOLDING, 1219, 66,
-              [ctl, part, words, crc16, r, val](auto, uint16_t, std::span<const uint8_t> d) {
-                if (d.size() != 132 || part->size() != 67) { ESP_LOGW("controls", "r%u: main block read failed, not writing", r); return; }
-                auto v = *part;
-                auto rest = words(d);
-                v.insert(v.end(), rest.begin(), rest.end());  // r1152-r1284, 133 registers
-                if (crc16(v, 132) != v[132]) { ESP_LOGW("controls", "r%u: main block CRC doesn't check out, not writing", r); return; }
-                std::vector<uint16_t> first(v.begin(), v.begin() + 67);  // r1152-r1218, unchanged
-                v[r - 1152] = val;
-                v[132] = crc16(v, 132);
-                std::vector<uint16_t> second(v.begin() + 67, v.end());   // r1219-r1284, with the new CRC
-                ESP_LOGI("controls", "writing r%u = %u: r1152-r1218 then r1219-r1284, CRC %u", r, val, v[132]);
-                ctl->queue_command(ModbusCommandItem::create_write_multiple_command(ctl, 1152, 67, first));
-                ctl->queue_command(ModbusCommandItem::create_write_multiple_command(ctl, 1219, 66, second));
-              }));
+      # Main block r1152-r1283, CRC r1284: read it whole, then two writes back to back.
+      - if:
+          condition:
+            lambda: |-
+              int r = id(ctl_pending_reg);
+              return (r >= 1163 && r <= 1167) || r == 1252 || r == 1262;
+          then:
+            - modbus_client.read_holding_registers:
+                modbus_id: boiler_modbus
+                address: 1
+                start_address: 1152
+                count: 67
+                on_response:
+                  - lambda: |-
+                      if (values.size() == 67) id(ctl_wpart).assign(values.begin(), values.end());
+            - modbus_client.read_holding_registers:
+                modbus_id: boiler_modbus
+                address: 1
+                start_address: 1219
+                count: 66
+                on_response:
+                  - lambda: |-
+                      // CRC-16/MODBUS over the first n registers, each fed low byte first (what the control stores).
+                      auto lochinvar_crc16 = [](const std::vector<uint16_t> &w, size_t n) {
+                        uint16_t c = 0xFFFF;
+                        for (size_t i = 0; i < n; i++)
+                          for (uint8_t x : {uint8_t(w[i] & 0xFF), uint8_t(w[i] >> 8)}) {
+                            c ^= x;
+                            for (int b = 0; b < 8; b++) c = (c & 1) ? (c >> 1) ^ 0xA001 : c >> 1;
+                          }
+                        return c;
+                      };
+                      int r = id(ctl_pending_reg);
+                      if (r < 1152 || r > 1283 || values.size() != 66 || id(ctl_wpart).size() != 67) {
+                        ESP_LOGW("controls", "r%d: main block read failed, not writing", r);
+                        return;
+                      }
+                      std::vector<uint16_t> v = id(ctl_wpart);
+                      v.insert(v.end(), values.begin(), values.end());  // r1152-r1284, 133 registers
+                      if (lochinvar_crc16(v, 132) != v[132]) {
+                        ESP_LOGW("controls", "r%d: main block CRC doesn't check out, not writing", r);
+                        return;
+                      }
+                      id(ctl_write_a).assign(v.begin(), v.begin() + 67);  // r1152-r1218, unchanged
+                      v[r - 1152] = (uint16_t) id(ctl_pending_val);
+                      v[132] = lochinvar_crc16(v, 132);
+                      id(ctl_write_b).assign(v.begin() + 67, v.end());    // r1219-r1284, with the new CRC
+                      ESP_LOGI("controls", "r%d: writing r1152-r1218 then r1219-r1284, CRC %u", r, v[132]);
+                  - if:
+                      condition:
+                        Nonelambda: |-
+                          return id(ctl_write_a).size() == 67 && id(ctl_write_b).size() == 66;
+                      then:
+                        - modbus_client.write_multiple_registers:
+                            modbus_id: boiler_modbus
+                            address: 1
+                            start_address: 1152
+                            values: !lambda "return id(ctl_write_a);"
+                            on_error:
+                              - lambda: |-
+                                  ESP_LOGW("controls", "main block write 1 refused (exception %d)", (int) exception_code);
+                        - modbus_client.write_multiple_registers:
+                            modbus_id: boiler_modbus
+                            address: 1
+                            start_address: 1219
+                            values: !lambda "return id(ctl_write_b);"
+                            on_response:
+                              - lambda: |-
+                                  ESP_LOGI("controls", "main block write acknowledged");
+                            on_error:
+                              - lambda: |-
+                                  ESP_LOGW("controls", "main block write 2 refused (exception %d)", (int) exception_code);
+
       # Re-read once the control has saved (a block write restarts it for about 2 s).
       - delay: 5s
+      - lambda: |-
+          id(ctl_pending_reg) = 0;
       - script.execute: controls_refresh
 
 interval:
