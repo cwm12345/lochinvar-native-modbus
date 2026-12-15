@@ -343,6 +343,8 @@ switch:
     id: ctl_vacation
     name: Vacation Mode Control
     entity_category: config
+    # Never "restore" at boot: any other mode runs turn_on/turn_off_action in setup, which would write r1700.
+    restore_mode: DISABLED
     turn_on_action:
       - script.execute: {id: controls_write, reg: 1700, raw: 1}
     turn_off_action:
