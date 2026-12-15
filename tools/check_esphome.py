@@ -19,6 +19,10 @@ PACKAGE = ESPHOME / "packages" / "boiler.yaml"
 WRITE_COMPONENTS = {"switch", "number", "select", "output", "button", "light", "fan", "cover", "climate", "lock", "valve"}
 # Any of these keys on a modbus entity would let it send something other than a function 03 read.
 WRITE_KEYS = {"custom_command", "write_lambda", "use_write_multiple", "write_multiply"}
+# Fork only (cwm12345): packages/controls.yaml is the one file allowed to write, through template numbers and
+# switches and its own WHITELIST table, and only to these registers. Never high limits, fans, ignition or freeze.
+CONTROLS = ESPHOME / "packages" / "controls.yaml"
+CONTROL_REGISTERS = {1163, 1164, 1165, 1166, 1167, 1252, 1262, 1286, 1287, 1288, 1289, 1608, 1700}
 
 
 class Loader(yaml.SafeLoader):
@@ -27,6 +31,7 @@ class Loader(yaml.SafeLoader):
 
 Loader.add_constructor("!secret", lambda loader, node: f"<secret {node.value}>")
 Loader.add_constructor("!include", lambda loader, node: f"<include {node.value}>")
+Loader.add_constructor("!lambda", lambda loader, node: f"<lambda {node.value}>")
 
 
 def known_addresses(regmap):
@@ -39,10 +44,34 @@ def known_addresses(regmap):
     return addrs
 
 
+def check_controls(path, cfg):
+    """controls.yaml may write, but only through template entities and only to CONTROL_REGISTERS."""
+    errors = []
+    for comp in WRITE_COMPONENTS & cfg.keys():
+        if comp not in ("number", "switch"):
+            errors.append(f"write-capable component present: {comp}")
+        for ent in cfg[comp]:
+            if ent.get("platform") != "template":
+                errors.append(f"{ent.get('name')}: {comp} must be a template (writes go through controls_write)")
+    text = path.read_text()
+    table = re.search(r"WHITELIST\[\] = \{(.*?)\n\s*\};", text, re.S)
+    if not table:
+        return errors + ["no WHITELIST table"]
+    regs = {int(r) for r in re.findall(r"\{(\d+),", table.group(1))}
+    if bad := regs - CONTROL_REGISTERS:
+        errors.append(f"WHITELIST has registers outside CONTROL_REGISTERS: {sorted(bad)}")
+    called = {int(r) for r in re.findall(r"reg: (\d+)", text)}
+    if bad := called - regs:
+        errors.append(f"controls_write called for registers not in WHITELIST: {sorted(bad)}")
+    return errors
+
+
 def check_config(path, cfg, known):
     errors = []
+    if path == CONTROLS:
+        errors += check_controls(path, cfg)
     for comp in cfg:
-        if comp in WRITE_COMPONENTS:
+        if comp in WRITE_COMPONENTS and path != CONTROLS:
             errors.append(f"write-capable component present: {comp}")
     for platform_list in (cfg.get("sensor", []), cfg.get("binary_sensor", []), cfg.get("text_sensor", [])):
         for ent in platform_list:

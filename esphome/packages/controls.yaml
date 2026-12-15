@@ -1,0 +1,349 @@
+# Opt-in controls: change a short list of boiler settings from Home Assistant.
+#
+# FORK ONLY (cwm12345). Upstream is read-only by design and this file is not offered there. Use it on top of
+# packages/boiler.yaml:
+#
+#   packages:
+#     transport: github://cwm12345/lochinvar-native-modbus/esphome/packages/usb-ft232.yaml@cwm/controls
+#     boiler: github://cwm12345/lochinvar-native-modbus/esphome/packages/boiler.yaml@cwm/controls
+#     controls: github://cwm12345/lochinvar-native-modbus/esphome/packages/controls.yaml@cwm/controls
+#
+# What it writes, and how (the controller's own USB port, Modbus RTU):
+#   - Plain registers, one function 06 write each: DHW Tank Setpoint (r1286), SH1-SH3 Setpoint (r1287-r1289)
+#     and Vacation Mode (r1700). The control takes these at once, with no restart.
+#   - Registers inside a checksummed parameter block: the SH1 outdoor reset curve (r1163-r1167), Boost
+#     Temperature (r1252), Boiler Pump Delta T (r1262) and Boiler Pump Standby Volts (r1608). The control
+#     ignores any write into these blocks unless it is the whole block, from its first register, with a
+#     correct CRC-16/MODBUS last (r1284 for r1152-r1283, r1610 for r1600-r1609). So the ESP reads the whole
+#     block, checks its CRC, changes the one register, recomputes the CRC and writes the block back: the main
+#     block in two function 16 writes back to back (r1152-r1218, then r1219-r1284 with the CRC), the pump block
+#     in one. The control then saves and restarts for about 2 s, the same as a save at the display. A partial
+#     write or a wrong CRC is acknowledged and dropped, so a failed write changes nothing.
+#
+# Rules kept in code (tools/check_esphome.py checks the register list):
+#   - Only the registers in WHITELIST below can be written, each only inside its range. Anything else is
+#     refused and logged. High limits, fan speeds, ignition and freeze protection are never on the list.
+#   - Every number re-reads the boiler after a write; the state shown is what the boiler holds, never the
+#     value asked for.
+#   - A block whose CRC doesn't check out on read is not written.
+#
+# Reply lengths (see "Reply length" in boiler.yaml): this package's reads return 134 (r1152-r1218),
+# 142 (r1219-r1289), 22 (r1600-r1610) and 2 (r1700) bytes. Only r1700 shares a length with a package read,
+# and that one reads the same register, so a crossed reply carries the same value.
+#
+# ESPHome: uses ModbusCommandItem, deprecated in 2026.9 and due to be removed in 2027.3. Port before then.
+
+modbus_controller:
+  # One-shot reads and writes only; it polls nothing itself.
+  - id: boiler_controls
+    modbus_id: boiler_modbus
+    address: 1
+    update_interval: never
+    max_cmd_retries: 1
+
+globals:
+  # Last good read of r1152-r1289 (138 registers) and r1600-r1610 (11), for the numbers' states.
+  - id: ctl_main
+    type: std::vector<uint16_t>
+  - id: ctl_pump
+    type: std::vector<uint16_t>
+
+script:
+  # Read every register the controls show, then publish them. Runs every minute and after each write.
+  - id: controls_refresh
+    mode: queued
+    then:
+      - lambda: |-
+          using esphome::modbus_controller::ModbusCommandItem;
+          auto *ctl = id(boiler_controls);
+          auto part = std::make_shared<std::vector<uint16_t>>();
+          auto words = [](std::span<const uint8_t> d) {
+            std::vector<uint16_t> w;
+            for (size_t i = 0; i + 1 < d.size(); i += 2) w.push_back((uint16_t(d[i]) << 8) | d[i + 1]);
+            return w;
+          };
+          ctl->queue_command(ModbusCommandItem::create_read_command(ctl, esphome::modbus::EntityType::HOLDING, 1152, 67,
+              [part, words](auto, uint16_t, std::span<const uint8_t> d) {
+                part->clear();
+                if (d.size() == 134) *part = words(d);
+              }));
+          ctl->queue_command(ModbusCommandItem::create_read_command(ctl, esphome::modbus::EntityType::HOLDING, 1219, 71,
+              [part, words](auto, uint16_t, std::span<const uint8_t> d) {
+                if (d.size() != 142 || part->size() != 67) return;
+                auto all = *part;
+                auto rest = words(d);
+                all.insert(all.end(), rest.begin(), rest.end());
+                id(ctl_main) = all;
+                id(controls_publish).execute();
+              }));
+          ctl->queue_command(ModbusCommandItem::create_read_command(ctl, esphome::modbus::EntityType::HOLDING, 1600, 11,
+              [words](auto, uint16_t, std::span<const uint8_t> d) {
+                if (d.size() != 22) return;
+                id(ctl_pump) = words(d);
+                id(controls_publish).execute();
+              }));
+          ctl->queue_command(ModbusCommandItem::create_read_command(ctl, esphome::modbus::EntityType::HOLDING, 1700, 1,
+              [](auto, uint16_t, std::span<const uint8_t> d) {
+                if (d.size() != 2) return;
+                id(ctl_vacation).publish_state(d[1] != 0);
+              }));
+
+  - id: controls_publish
+    mode: queued
+    then:
+      - lambda: |-
+          auto reg = [](uint16_t a) -> int {
+            const auto &m = id(ctl_main);
+            const auto &p = id(ctl_pump);
+            if (a >= 1152 && a < 1152 + m.size()) return m[a - 1152];
+            if (a >= 1600 && a < 1600 + p.size()) return p[a - 1600];
+            return -1;
+          };
+          auto temp = [&](uint16_t a) -> float {
+            int r = reg(a);
+            return r <= 0 ? NAN : ((r & 0x7FFF) - 9468) / 25.0f;
+          };
+          auto delta = [&](uint16_t a) -> float { int r = reg(a); return r < 0 ? NAN : r / 25.0f; };
+          if (!id(ctl_main).empty()) {
+            id(ctl_tank_setpoint).publish_state(temp(1286));
+            id(ctl_sh1_setpoint).publish_state(temp(1287));
+            id(ctl_sh2_setpoint).publish_state(temp(1288));
+            id(ctl_sh3_setpoint).publish_state(temp(1289));
+            id(ctl_sh1_outdoor_low).publish_state(temp(1163));
+            id(ctl_sh1_setpoint_outdoor_low).publish_state(temp(1164));
+            id(ctl_sh1_outdoor_high).publish_state(temp(1165));
+            id(ctl_sh1_setpoint_outdoor_high).publish_state(temp(1166));
+            id(ctl_sh1_outdoor_shutdown).publish_state(temp(1167));
+            id(ctl_boost).publish_state(delta(1252));
+            id(ctl_pump_delta_t).publish_state(delta(1262));
+          }
+          if (!id(ctl_pump).empty()) {
+            int r = reg(1608);
+            id(ctl_pump_standby_volts).publish_state(r < 0 ? NAN : r / 100.0f);
+          }
+
+  # Write one whitelisted setting. raw is the register value, already encoded. Every check is repeated here,
+  # whatever called it.
+  - id: controls_write
+    mode: queued
+    parameters:
+      reg: int
+      raw: int
+    then:
+      - lambda: |-
+          using esphome::modbus_controller::ModbusCommandItem;
+          // WHITELIST: register, lowest raw, highest raw. Nothing else is ever written.
+          struct Allowed { int reg, lo, hi; };
+          static const Allowed WHITELIST[] = {
+            {1163, 0x8000 | (9468 - 20 * 25), 0x8000 | (9468 + 60 * 25)},   // SH1 Outdoor Low, -20..60 F
+            {1164, 0x8000 | (9468 + 70 * 25), 0x8000 | (9468 + 180 * 25)},  // SH1 Setpoint at Outdoor Low, 70..180 F
+            {1165, 0x8000 | (9468 + 40 * 25), 0x8000 | (9468 + 90 * 25)},   // SH1 Outdoor High, 40..90 F
+            {1166, 0x8000 | (9468 + 60 * 25), 0x8000 | (9468 + 140 * 25)},  // SH1 Setpoint at Outdoor High, 60..140 F
+            {1167, 0x8000 | (9468 + 40 * 25), 0x8000 | (9468 + 100 * 25)},  // SH1 Outdoor Shutdown, 40..100 F
+            {1252, 0, 30 * 25},                                             // Boost Temperature, 0..30 F
+            {1262, 10 * 25, 40 * 25},                                       // Boiler Pump Delta T, 10..40 F
+            {1286, 0x8000 | (9468 + 110 * 25), 0x8000 | (9468 + 140 * 25)}, // DHW Tank Setpoint, 110..140 F
+            {1287, 0x8000 | (9468 + 70 * 25), 0x8000 | (9468 + 140 * 25)},  // SH1 Setpoint, 70..140 F
+            {1288, 0x8000 | (9468 + 70 * 25), 0x8000 | (9468 + 140 * 25)},  // SH2 Setpoint, 70..140 F
+            {1289, 0x8000 | (9468 + 70 * 25), 0x8000 | (9468 + 140 * 25)},  // SH3 Setpoint, 70..140 F
+            {1608, 0, 300},                                                 // Boiler Pump Standby Volts, 0..3.00 V
+            {1700, 0, 1},                                                   // Vacation Mode, off / on
+          };
+          bool ok = false;
+          for (const auto &a : WHITELIST)
+            if (a.reg == reg && raw >= a.lo && raw <= a.hi) ok = true;
+          if (!ok) {
+            ESP_LOGW("controls", "refused: r%d = %d is not on the whitelist or out of range", reg, raw);
+            return;
+          }
+          auto *ctl = id(boiler_controls);
+          auto words = [](std::span<const uint8_t> d) {
+            std::vector<uint16_t> w;
+            for (size_t i = 0; i + 1 < d.size(); i += 2) w.push_back((uint16_t(d[i]) << 8) | d[i + 1]);
+            return w;
+          };
+          // CRC-16/MODBUS over the registers, each fed low byte first (what the control stores).
+          auto crc16 = [](const std::vector<uint16_t> &v, size_t n) {
+            uint16_t c = 0xFFFF;
+            for (size_t i = 0; i < n; i++)
+              for (uint8_t x : {uint8_t(v[i] & 0xFF), uint8_t(v[i] >> 8)}) {
+                c ^= x;
+                for (int b = 0; b < 8; b++) c = (c & 1) ? (c >> 1) ^ 0xA001 : c >> 1;
+              }
+            return c;
+          };
+          const uint16_t r = (uint16_t) reg, val = (uint16_t) raw;
+
+          if ((r >= 1286 && r <= 1289) || r == 1700) {  // plain registers
+            ESP_LOGI("controls", "writing r%u = %u (function 06)", r, val);
+            ctl->queue_command(ModbusCommandItem::create_write_single_command(ctl, r, val));
+            return;
+          }
+
+          if (r >= 1600) {  // pump block r1600-r1609, CRC r1610: one write
+            ctl->queue_command(ModbusCommandItem::create_read_command(ctl, esphome::modbus::EntityType::HOLDING, 1600, 11,
+                [ctl, words, crc16, r, val](auto, uint16_t, std::span<const uint8_t> d) {
+                  if (d.size() != 22) { ESP_LOGW("controls", "r%u: pump block read failed, not writing", r); return; }
+                  auto v = words(d);
+                  if (crc16(v, 10) != v[10]) { ESP_LOGW("controls", "r%u: pump block CRC doesn't check out, not writing", r); return; }
+                  v[r - 1600] = val;
+                  v[10] = crc16(v, 10);
+                  ESP_LOGI("controls", "writing r%u = %u: r1600-r1610 in one function 16 write, CRC %u", r, val, v[10]);
+                  ctl->queue_command(ModbusCommandItem::create_write_multiple_command(ctl, 1600, 11, v));
+                }));
+            return;
+          }
+
+          // Main block r1152-r1283, CRC r1284: read it whole, then two writes back to back.
+          auto part = std::make_shared<std::vector<uint16_t>>();
+          ctl->queue_command(ModbusCommandItem::create_read_command(ctl, esphome::modbus::EntityType::HOLDING, 1152, 67,
+              [part, words](auto, uint16_t, std::span<const uint8_t> d) {
+                part->clear();
+                if (d.size() == 134) *part = words(d);
+              }));
+          ctl->queue_command(ModbusCommandItem::create_read_command(ctl, esphome::modbus::EntityType::HOLDING, 1219, 66,
+              [ctl, part, words, crc16, r, val](auto, uint16_t, std::span<const uint8_t> d) {
+                if (d.size() != 132 || part->size() != 67) { ESP_LOGW("controls", "r%u: main block read failed, not writing", r); return; }
+                auto v = *part;
+                auto rest = words(d);
+                v.insert(v.end(), rest.begin(), rest.end());  // r1152-r1284, 133 registers
+                if (crc16(v, 132) != v[132]) { ESP_LOGW("controls", "r%u: main block CRC doesn't check out, not writing", r); return; }
+                std::vector<uint16_t> first(v.begin(), v.begin() + 67);  // r1152-r1218, unchanged
+                v[r - 1152] = val;
+                v[132] = crc16(v, 132);
+                std::vector<uint16_t> second(v.begin() + 67, v.end());   // r1219-r1284, with the new CRC
+                ESP_LOGI("controls", "writing r%u = %u: r1152-r1218 then r1219-r1284, CRC %u", r, val, v[132]);
+                ctl->queue_command(ModbusCommandItem::create_write_multiple_command(ctl, 1152, 67, first));
+                ctl->queue_command(ModbusCommandItem::create_write_multiple_command(ctl, 1219, 66, second));
+              }));
+      # Re-read once the control has saved (a block write restarts it for about 2 s).
+      - delay: 5s
+      - script.execute: controls_refresh
+
+interval:
+  - interval: 60s
+    then:
+      - script.execute: controls_refresh
+
+# Shared fields for the numbers below. State comes from controls_refresh, never from the value asked for.
+.ctl_temp: &ctl_temp
+  platform: template
+  unit_of_measurement: "°F"
+  device_class: temperature
+  mode: box
+  step: 1
+  entity_category: config
+
+number:
+  - <<: *ctl_temp
+    id: ctl_tank_setpoint
+    name: DHW Tank Setpoint
+    min_value: 110
+    max_value: 140
+    set_action:
+      - script.execute: {id: controls_write, reg: 1286, raw: !lambda "return 0x8000 | (int) lroundf(x * 25 + 9468);"}
+
+  - <<: *ctl_temp
+    id: ctl_sh1_setpoint
+    name: SH1 Setpoint Control
+    min_value: 70
+    max_value: 140
+    set_action:
+      - script.execute: {id: controls_write, reg: 1287, raw: !lambda "return 0x8000 | (int) lroundf(x * 25 + 9468);"}
+
+  - <<: *ctl_temp
+    id: ctl_sh2_setpoint
+    name: SH2 Setpoint Control
+    min_value: 70
+    max_value: 140
+    set_action:
+      - script.execute: {id: controls_write, reg: 1288, raw: !lambda "return 0x8000 | (int) lroundf(x * 25 + 9468);"}
+
+  - <<: *ctl_temp
+    id: ctl_sh3_setpoint
+    name: SH3 Setpoint Control
+    min_value: 70
+    max_value: 140
+    set_action:
+      - script.execute: {id: controls_write, reg: 1289, raw: !lambda "return 0x8000 | (int) lroundf(x * 25 + 9468);"}
+
+  - <<: *ctl_temp
+    id: ctl_sh1_outdoor_low
+    name: SH1 Outdoor Low Control
+    min_value: -20
+    max_value: 60
+    set_action:
+      - script.execute: {id: controls_write, reg: 1163, raw: !lambda "return 0x8000 | (int) lroundf(x * 25 + 9468);"}
+
+  - <<: *ctl_temp
+    id: ctl_sh1_setpoint_outdoor_low
+    name: SH1 Setpoint at Outdoor Low Control
+    min_value: 70
+    max_value: 180
+    set_action:
+      - script.execute: {id: controls_write, reg: 1164, raw: !lambda "return 0x8000 | (int) lroundf(x * 25 + 9468);"}
+
+  - <<: *ctl_temp
+    id: ctl_sh1_outdoor_high
+    name: SH1 Outdoor High Control
+    min_value: 40
+    max_value: 90
+    set_action:
+      - script.execute: {id: controls_write, reg: 1165, raw: !lambda "return 0x8000 | (int) lroundf(x * 25 + 9468);"}
+
+  - <<: *ctl_temp
+    id: ctl_sh1_setpoint_outdoor_high
+    name: SH1 Setpoint at Outdoor High Control
+    min_value: 60
+    max_value: 140
+    set_action:
+      - script.execute: {id: controls_write, reg: 1166, raw: !lambda "return 0x8000 | (int) lroundf(x * 25 + 9468);"}
+
+  - <<: *ctl_temp
+    id: ctl_sh1_outdoor_shutdown
+    name: SH1 Outdoor Shutdown Control
+    min_value: 40
+    max_value: 100
+    set_action:
+      - script.execute: {id: controls_write, reg: 1167, raw: !lambda "return 0x8000 | (int) lroundf(x * 25 + 9468);"}
+
+  - <<: *ctl_temp
+    id: ctl_boost
+    name: Boost Temperature Control
+    device_class: temperature_delta
+    min_value: 0
+    max_value: 30
+    set_action:
+      - script.execute: {id: controls_write, reg: 1252, raw: !lambda "return (int) lroundf(x * 25);"}
+
+  - <<: *ctl_temp
+    id: ctl_pump_delta_t
+    name: Boiler Pump Delta T Control
+    device_class: temperature_delta
+    min_value: 10
+    max_value: 40
+    set_action:
+      - script.execute: {id: controls_write, reg: 1262, raw: !lambda "return (int) lroundf(x * 25);"}
+
+  - platform: template
+    id: ctl_pump_standby_volts
+    name: Boiler Pump Standby Volts Control
+    unit_of_measurement: "V"
+    device_class: voltage
+    mode: box
+    min_value: 0
+    max_value: 3
+    step: 0.1
+    entity_category: config
+    set_action:
+      - script.execute: {id: controls_write, reg: 1608, raw: !lambda "return (int) lroundf(x * 100);"}
+
+switch:
+  - platform: template
+    id: ctl_vacation
+    name: Vacation Mode Control
+    entity_category: config
+    turn_on_action:
+      - script.execute: {id: controls_write, reg: 1700, raw: 1}
+    turn_off_action:
+      - script.execute: {id: controls_write, reg: 1700, raw: 0}
