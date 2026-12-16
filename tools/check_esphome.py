@@ -22,7 +22,7 @@ WRITE_KEYS = {"custom_command", "write_lambda", "use_write_multiple", "write_mul
 # Fork only (cwm12345): packages/controls.yaml is the one file allowed to write, through template numbers and
 # switches and its own WHITELIST table, and only to these registers. Never high limits, fans, ignition or freeze.
 CONTROLS = ESPHOME / "packages" / "controls.yaml"
-CONTROL_REGISTERS = {1163, 1164, 1165, 1166, 1167, 1252, 1262, 1286, 1287, 1288, 1289, 1608, 1700}
+CONTROL_REGISTERS = {1163, 1164, 1165, 1166, 1167, 1181, 1252, 1262, 1286, 1287, 1288, 1289, 1608, 1700}
 # The modbus_client actions that send something other than a function 03 read. In controls.yaml a write's
 # start_address is a block start (whole-block CRC writes) or the whitelisted register controls_write
 # checked and left in ctl_pending_reg. Nowhere else may write at all.

@@ -11,8 +11,8 @@
 # What it writes, and how (the controller's own USB port, Modbus RTU):
 #   - Plain registers, one function 06 write each: DHW Tank Setpoint (r1286), SH1-SH3 Setpoint (r1287-r1289)
 #     and Vacation Mode (r1700). The control takes these at once, with no restart.
-#   - Registers inside a checksummed parameter block: the SH1 outdoor reset curve (r1163-r1167), Boost
-#     Temperature (r1252), Boiler Pump Delta T (r1262) and Boiler Pump Standby Volts (r1608). The control
+#   - Registers inside a checksummed parameter block: the SH1 outdoor reset curve (r1163-r1167), DHW Boiler
+#     Setpoint (r1181), Boost Temperature (r1252), Boiler Pump Delta T (r1262) and Boiler Pump Standby Volts (r1608). The control
 #     ignores any write into these blocks unless it is the whole block, from its first register, with a
 #     correct CRC-16/MODBUS last (r1284 for r1152-r1283, r1610 for r1600-r1609). So the ESP reads the whole
 #     block, checks its CRC, changes the one register, recomputes the CRC and writes the block back: the main
@@ -131,6 +131,7 @@ script:
             id(ctl_sh1_outdoor_high).publish_state(temp(1165));
             id(ctl_sh1_setpoint_outdoor_high).publish_state(temp(1166));
             id(ctl_sh1_outdoor_shutdown).publish_state(temp(1167));
+            id(ctl_dhw_boiler_setpoint).publish_state(temp(1181));
             id(ctl_boost).publish_state(delta(1252));
             id(ctl_pump_delta_t).publish_state(delta(1262));
           }
@@ -156,6 +157,7 @@ script:
             {1165, 0x8000 | (9468 + 40 * 25), 0x8000 | (9468 + 90 * 25)},   // SH1 Outdoor High, 40..90 F
             {1166, 0x8000 | (9468 + 60 * 25), 0x8000 | (9468 + 140 * 25)},  // SH1 Setpoint at Outdoor High, 60..140 F
             {1167, 0x8000 | (9468 + 40 * 25), 0x8000 | (9468 + 100 * 25)},  // SH1 Outdoor Shutdown, 40..100 F
+            {1181, 0x8000 | (9468 + 120 * 25), 0x8000 | (9468 + 180 * 25)}, // DHW Boiler Setpoint, 120..180 F
             {1252, 0, 30 * 25},                                             // Boost Temperature, 0..30 F
             {1262, 10 * 25, 40 * 25},                                       // Boiler Pump Delta T, 10..40 F
             {1286, 0x8000 | (9468 + 110 * 25), 0x8000 | (9468 + 140 * 25)}, // DHW Tank Setpoint, 110..140 F
@@ -262,7 +264,7 @@ script:
           condition:
             lambda: |-
               int r = id(ctl_pending_reg);
-              return (r >= 1163 && r <= 1167) || r == 1252 || r == 1262;
+              return (r >= 1163 && r <= 1167) || r == 1181 || r == 1252 || r == 1262;
           then:
             - modbus_client.read_holding_registers:
                 modbus_id: boiler_modbus
@@ -422,6 +424,14 @@ number:
     max_value: 100
     set_action:
       - script.execute: {id: controls_write, reg: 1167, raw: !lambda "return 0x8000 | (int) lroundf(x * 25 + 9468);"}
+
+  - <<: *ctl_temp
+    id: ctl_dhw_boiler_setpoint
+    name: DHW Boiler Setpoint Control
+    min_value: 120
+    max_value: 180
+    set_action:
+      - script.execute: {id: controls_write, reg: 1181, raw: !lambda "return 0x8000 | (int) lroundf(x * 25 + 9468);"}
 
   - <<: *ctl_temp
     id: ctl_boost
