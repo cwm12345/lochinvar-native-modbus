@@ -129,8 +129,8 @@ counters:
   - {name: sh_run_time,       address: 1308, words: 2, encoding: u32, unit: h,     confidence: confirmed}
   - {name: sh_run_time_low_fire, address: 1310, words: 2, encoding: u32, unit: h, confidence: guess, note: "2055 at 10:15 against 3828 SH hours; not DHW run time (display 0). WinPro's fault log has power hours, SH hours, SH hours <50 %, DHW hours in that order, and this is the only one that fits. Published disabled by default (SH Run Time Low Fire)"}
   - {name: sh_cycles,         address: 1312, words: 2, encoding: u32,              confidence: confirmed}
-  - {name: dhw_run_time,      address: 1314, words: 2, encoding: u32, unit: h,     confidence: confirmed, note: "matched the display's DHW RUN TIME on a WHB399N (221 h). Was mapped as dhw_cycles (both read 0 on the KHB155N)"}
-  - {name: dhw_cycles,        address: 1316, words: 2, encoding: u32,              confidence: confirmed, note: "matched the display's DHW CYCLES on a WHB399N (3564), along with the other six counters on the same history screen"}
+  - {name: dhw_run_time,      address: 1314, words: 2, encoding: u32, unit: h,     confidence: confirmed, note: "matched the display's DHW RUN TIME on a WHB399N. Was mapped as dhw_cycles (both read 0 on the KHB155N)"}
+  - {name: dhw_cycles,        address: 1316, words: 2, encoding: u32,              confidence: confirmed, note: "matched the display's DHW CYCLES on a WHB399N, along with the other six counters on the same history screen"}
 
 settings:
   - {name: setpoint_dhw,     address: 1286, encoding: temp_f, confidence: confirmed}
