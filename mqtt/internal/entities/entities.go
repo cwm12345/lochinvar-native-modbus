@@ -159,6 +159,14 @@ func rampLimit(key, name string, address uint16) Entity {
 	}
 }
 
+// pumpVolts is a centivolts parameter, in volts.
+func pumpVolts(key, name string, address uint16) Entity {
+	return Entity{
+		Key: key, Name: name, Component: Sensor, Group: Slow, Address: address, Words: 1,
+		Decode: decode.Scaled(0.01), Unit: "V", DeviceClass: "voltage", Precision: prec(2), EntityCategory: diagnostic,
+	}
+}
+
 func counter(key, name string, address uint16, unit string) Entity {
 	return Entity{
 		Key: key, Name: name, Component: Sensor, Group: Slow, Address: address, Words: 2,
@@ -281,6 +289,22 @@ var All = []Entity{
 		Key: "dhw_max_fan_speed", Name: "DHW Max Fan Speed", Component: Sensor, Group: Slow, Address: 1159, Words: 1,
 		Decode: decode.U16, Unit: "rpm", Precision: prec(0), EntityCategory: diagnostic,
 	},
+	settingTime("bas_timeout", "BAS Timeout", 1153),
+	// Service notification: months, run hours and cycles (stored in tens).
+	{
+		Key: "service_reminder_months", Name: "Service Reminder Months", Component: Sensor, Group: Slow, Address: 1154,
+		Words: 1, Decode: decode.U16, Precision: prec(0), EntityCategory: diagnostic,
+	},
+	{
+		Key: "service_reminder_hours", Name: "Service Reminder Hours", Component: Sensor, Group: Slow, Address: 1155,
+		Words: 1, Decode: decode.U16, Unit: "h", Precision: prec(0), EntityCategory: diagnostic,
+	},
+	{
+		Key: "service_reminder_cycles", Name: "Service Reminder Cycles", Component: Sensor, Group: Slow, Address: 1156,
+		Words: 1, Decode: decode.Scaled(10), Precision: prec(0), EntityCategory: diagnostic,
+	},
+	settingTime("service_mode_delay", "Service Mode Delay", 1158),
+	settingDelta("anti_cycle_diff", "Anti-Cycle Diff", 1160),
 	settingDelta("dhw_boiler_offset", "DHW Boiler Offset", 1184),
 	settingDelta("dhw_boiler_diff", "DHW Boiler Diff", 1185),
 	settingDelta("sh1_offset", "SH1 Offset", 1191),
@@ -292,10 +316,16 @@ var All = []Entity{
 	settingTime("boiler_pump_delay", "Boiler Pump Delay", 1256),
 	settingTime("dhw_pump_delay", "DHW Pump Delay", 1257),
 	settingTime("system_pump_delay", "System Pump Delay", 1258),
+	settingDelta("boiler_pump_delta_t", "Boiler Pump Delta T", 1262),
 	// Ramp delay: each step's time and firing rate limit.
 	{
 		Key: "ramp_delay_enabled", Name: "Ramp Delay Enabled", Component: BinarySensor, Group: Slow, Address: 1152, Words: 1,
 		Decode: decode.Bit(0x0400, false), EntityCategory: diagnostic,
+	},
+	// r1152 bit 3: BMS TYPE POWER (on) or SETPOINT (off).
+	{
+		Key: "bms_power_mode", Name: "BMS Power Mode", Component: BinarySensor, Group: Slow, Address: 1152, Words: 1,
+		Decode: decode.Bit(0x0008, false), EntityCategory: diagnostic,
 	},
 	settingTime("ramp_delay_step_1_time", "Ramp Delay Step 1 Time", 1272),
 	settingTime("ramp_delay_step_2_time", "Ramp Delay Step 2 Time", 1273),
@@ -310,6 +340,29 @@ var All = []Entity{
 	rampLimit("ramp_delay_step_5_limit", "Ramp Delay Step 5 Limit", 1282),
 	rampLimit("ramp_delay_step_6_limit", "Ramp Delay Step 6 Limit", 1283),
 
+	// ---- slow group: more settings (blocks 1197-1255, 1602-1608 and 1700) ----
+	settingDelta("outdoor_1_shift", "Outdoor 1 Shift", 1197),
+	settingDelta("outdoor_2_shift", "Outdoor 2 Shift", 1198),
+	settingDelta("outdoor_3_shift", "Outdoor 3 Shift", 1199),
+	settingDelta("sh_night_setback_offset", "SH Night Setback Offset", 1221),
+	settingDelta("dhw_night_setback_offset", "DHW Night Setback Offset", 1222),
+	settingDelta("boost_temperature", "Boost Temperature", 1252),
+	setpoint("freeze_pump_on", "Freeze Pump On", 1253),
+	setpoint("freeze_burner_on", "Freeze Burner On", 1254),
+	settingDelta("freeze_burner_diff", "Freeze Burner Diff", 1255),
+	settingDelta("dhw_circ_pump_offset", "DHW Circ Pump Offset", 1602),
+	settingDelta("dhw_circ_pump_diff", "DHW Circ Pump Diff", 1603),
+	{
+		Key: "mod_factor", Name: "Mod Factor", Component: Sensor, Group: Slow, Address: 1604, Words: 1,
+		Decode: decode.Scaled(0.1), Unit: "%", Precision: prec(0), EntityCategory: diagnostic,
+	},
+	pumpVolts("boiler_pump_max_volts", "Boiler Pump Max Volts", 1607),
+	pumpVolts("boiler_pump_standby_volts", "Boiler Pump Standby Volts", 1608),
+	{
+		Key: "vacation_mode", Name: "Vacation Mode", Component: BinarySensor, Group: Slow, Address: 1700, Words: 1,
+		Decode: decode.Bit(0x0001, false), EntityCategory: diagnostic,
+	},
+
 	// ---- slow group: lifetime counters ----
 	counter("power_on_hours", "Power On Hours", 1302, "h"),
 	counter(IgnitionAttempts, "Ignition Attempts", 1304, ""),
@@ -318,6 +371,8 @@ var All = []Entity{
 	// Map confidence "guess" (WinPro "SH hours <50 %").
 	disabled(counter("sh_run_time_low_fire", "SH Run Time Low Fire", 1310, "h")),
 	counter("sh_cycles", "SH Cycles", 1312, ""),
+	counter("dhw_run_time", "DHW Run Time", 1314, "h"),
+	counter("dhw_cycles", "DHW Cycles", 1316, ""),
 	// Lifetime attempts minus successes. Held while the counters were read during an ignition.
 	{
 		Key: FailedIgnitions, Name: "Failed Ignitions", Component: Sensor, Group: Slow, StateClass: total,

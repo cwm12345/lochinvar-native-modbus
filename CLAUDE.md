@@ -44,7 +44,7 @@ root README) release neither.
   a 15 s fuzz of the request builder, govulncheck, and a multi-arch image build. The tests check parity with
   `boiler.yaml` (names, addresses, units, decoding), every address against the map, that every frame sent is a
   function 03 read and only `internal/modbus/link.go` calls Write, and the version against the manifest. It
-  reads the blocks `08_long_capture.py` reads (50-99, 100-149, 1256-1305, 1306-1355) plus 1152-1196 (installer settings), each slow block on its own so one exception only clears its own entities. When `boiler.yaml`
+  reads the blocks `08_long_capture.py` reads (50-99, 100-149, 1256-1305, 1306-1355) plus 1152-1196 (installer settings), 1197-1222, 1252-1255, 1602-1608 and 1700, each slow block on its own so one exception only clears its own entities. When `boiler.yaml`
   changes behavior, change `mqtt/` the same way (or the parity test fails). Intended differences: "Link
   Reconnects" instead of "Link Watchdog Restarts" (it reopens the port after 3 min down, backing off to 30 min),
   "Controller Online" from the MQTT last will. No Go on this Mac by default: a session fetched go and
@@ -61,7 +61,10 @@ root README) release neither.
 - ESP32-S3 bridge: boiler cable in the S3's USB (OTG) port, power in COM. The USB-OTG pad must be bridged so
   that port supplies 5 V; without it the FT232R never enumerates and the log shows "Channel not initialised".
 - Modbus RTU, 19200 baud, 8N1, slave 1. The device is silent until polled (passive listening heard nothing).
-- Function 04 -> exception 1. Unmapped addresses -> exception 2 (e.g. 956-1005, 1406+).
+- Function 04 -> exception 1. Unmapped addresses -> exception 2 (e.g. 956-1005, 1406+ except 1500-1505, 1600-1610 and
+  1700-1701, which a one-register scan found; a read that touches any invalid address fails whole).
+- Parameter blocks carry a CRC-16/MODBUS (init 0xFFFF, poly 0xA001, each register low byte first) in the register
+  after them: 1284 over 1152-1283, 1610 over 1600-1609, 1505 over 1500-1504.
 
 ## Known gotchas
 

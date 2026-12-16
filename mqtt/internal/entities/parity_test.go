@@ -189,6 +189,9 @@ func checkEntity(t *testing.T, esp espEntity, ours entities.Entity) {
 
 	eq("address", ours.Address, esp.Address)
 	group := map[string]entities.Group{"boiler": entities.Fast, "boiler_slow": entities.Slow}[esp.ControllerID]
+	if strings.HasPrefix(esp.ControllerID, "boiler_slow_") { // more slow reads, one controller each
+		group = entities.Slow
+	}
 	eq("group", ours.Group, group)
 	words := 1
 	if esp.ValueType == "U_DWORD" {

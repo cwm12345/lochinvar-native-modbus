@@ -122,11 +122,17 @@ func TestBlocksCoverEntitiesAndAvoidUnmappedRanges(t *testing.T) {
 			t.Errorf("block %v: count out of range", b)
 		}
 		for a := range covered([]bridge.Block{b}) {
-			if (a >= 956 && a <= 1005) || a >= 1406 { // exception 2
+			if (a >= 956 && a <= 1005) || (a >= 1406 && !validHigh(a)) { // exception 2
 				t.Errorf("block %v reads unmapped address %d", b, a)
 			}
 		}
 	}
+}
+
+// validHigh reports whether a is one of the blocks above 1405 that answer (registers/controller.yaml,
+// unmapped_regions): r1500-r1505, r1600-r1610 and r1700-r1701.
+func validHigh(a uint16) bool {
+	return (a >= 1500 && a <= 1505) || (a >= 1600 && a <= 1610) || (a >= 1700 && a <= 1701)
 }
 
 func TestLinkSettingsMatchMap(t *testing.T) {

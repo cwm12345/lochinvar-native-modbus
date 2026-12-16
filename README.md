@@ -59,9 +59,10 @@ All of these show up in Home Assistant under one device.
 | **Temperatures** | Outlet, Inlet, Exhaust and Outdoor Temperature (°F), Delta T (outlet minus inlet), Target Temperature (what the boiler aims for during a call for heat), and SH1 Reset Target (the heating set point after outdoor reset) |
 | **Burner** | Firing Rate (%), Flame Signal (µA), Flame Present, Fan Speed (rpm), Boiler Pump Output (%) |
 | **Status** | Boiler Status: `Restarting` (for a few seconds after a setting is saved at the display), `Standby`, `Demand`, `Demand, held off`, `Prepurge`, `Ignition`, `Running`, `Post-purge`, `Pump delay`, `Anti-cycle`, `Link lost`, `Unavailable` (the boiler sent an error) or `Unknown (n)` (a code we haven't seen). Also Heat Demand, Burner Request and Anti-Cycle on their own. |
-| **Settings** (read every 5 min) | SH1, SH2, SH3 and DHW Setpoint, High Limit Auto Reset and Manual Reset, the SH1 and SH3 outdoor reset curves (Outdoor Low and High, the set point at each, Outdoor Shutdown and its diff), DHW Boiler Setpoint, Offset and Diff, Tank Setpoint Diff, DHW Max Fan Speed, and the SH to DHW and DHW to SH Switch Times |
-| **Timing and ramp** (read every 5 min) | SH1, SH2 and SH3 Offset and Diff, Anti-Cycle Time, the Boiler, DHW and System Pump Delays, Ramp Delay Enabled, and the time and firing rate limit of each of the 6 ramp delay steps |
-| **Counters** (read every 5 min) | Power On Hours, SH Run Time, SH Cycles, Ignitions, Ignition Attempts, Failed Ignitions |
+| **Settings** (read every 5 min) | SH1, SH2, SH3 and DHW Setpoint, High Limit Auto Reset and Manual Reset, the SH1 and SH3 outdoor reset curves (Outdoor Low and High, the set point at each, Outdoor Shutdown and its diff), DHW Boiler Setpoint, Offset and Diff, Tank Setpoint Diff, DHW Max Fan Speed, the SH to DHW and DHW to SH Switch Times, Outdoor 1, 2 and 3 Shift, Boost Temperature, SH and DHW Night Setback Offset, Freeze Pump On, Freeze Burner On and Freeze Burner Diff, Vacation Mode, BMS Power Mode (on = BMS TYPE POWER, off = SETPOINT), BAS Timeout, and the Service Reminder months, hours and cycles |
+| **Timing and ramp** (read every 5 min) | SH1, SH2 and SH3 Offset and Diff, Anti-Cycle Time and Diff, Service Mode Delay, the Boiler, DHW and System Pump Delays, Ramp Delay Enabled, and the time and firing rate limit of each of the 6 ramp delay steps |
+| **Pumps** (read every 5 min) | Boiler Pump Delta T, Boiler Pump Max Volts and Standby Volts (the 0-10 V signal to a variable-speed boiler pump), DHW Circ Pump Offset and Diff, Mod Factor |
+| **Counters** (read every 5 min) | Power On Hours, SH Run Time, SH Cycles, DHW Run Time, DHW Cycles, Ignitions, Ignition Attempts, Failed Ignitions |
 | **Health** | Outlet and Flue Sensor Difference (each sensor has two parts, and the boiler faults if they disagree), Boiler Link OK, Controller Online, and a count of link restarts |
 
 Firing Rate uses the boiler's own scale: 10 % is the fan's slowest speed and 100 % its fastest.
@@ -166,6 +167,7 @@ A control can be swapped for a newer one.
 | Boiler (from the rating plate) | Controller firmware | Bridge | Notes |
 |---|---|---|---|
 | Knight Fire Tube KHB155N (155,000 BTU/hr, natural gas), Series 100, built 2023 | SIT 547_00 May 15 2018 938FT | ESPHome and Docker | the boiler this map comes from |
+| Knight wall-hung WHB399N (399,000 BTU/hr) | SIT 547_00 May 15 2018 938FT | ESPHome | temperatures, counters and settings matched the display; the pump block (1600-1610) and Vacation Mode (1700) were mapped on this one |
 
 Got it working on a different boiler? Please open an issue with the model and series from the rating
 plate, the firmware string, and whether the temperatures matched the display. We'll add it here.

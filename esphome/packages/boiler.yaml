@@ -49,7 +49,8 @@ modbus:
 # function code match, and a function 03 reply carries no register address. So a reply that comes after
 # send_wait_time lands on the next read, and only the reply length can show it is the wrong one.
 # Every read on this bus therefore has its own reply length: fast r62-r84 (46 bytes) and r110-r146 (74 bytes),
-# slow r1152-r1196 (90), r1256-r1289 (68), r1291-r1292 (4) and r1302-r1313 (24), joined across gaps with
+# slow r1152-r1196 (90), r1256-r1289 (68), r1291-r1292 (4) and r1302-r1317 (32), and on their own
+# controllers r1197-r1222 (52), r1252-r1255 (8), r1602-r1608 (14) and r1700 (2), joined across gaps with
 # reuse_previous_range. Every entity's lambda starts with `if (data.size() != N) return ...;` and keeps
 # its last value when the reply has the wrong length. tools/check_esphome.py checks both.
 
@@ -82,6 +83,34 @@ modbus_controller:
 
   # Same boiler, polled less often: settings and lifetime counters.
   - id: boiler_slow
+    modbus_id: boiler_modbus
+    address: 1
+    update_interval: 5min
+    max_cmd_retries: 3
+
+  # More settings and counters at the same pace, one controller per read. ESPHome joins touching
+  # ranges within a controller, so r1197-r1222 on boiler_slow would merge into its r1152-r1196 read.
+  # Separate controllers also keep a read the boiler refuses (exception 2 on a control without r1600 or
+  # r1700) from touching any other entity.
+  - id: boiler_slow_1197
+    modbus_id: boiler_modbus
+    address: 1
+    update_interval: 5min
+    max_cmd_retries: 3
+
+  - id: boiler_slow_1252
+    modbus_id: boiler_modbus
+    address: 1
+    update_interval: 5min
+    max_cmd_retries: 3
+
+  - id: boiler_slow_1602
+    modbus_id: boiler_modbus
+    address: 1
+    update_interval: 5min
+    max_cmd_retries: 3
+
+  - id: boiler_slow_1700
     modbus_id: boiler_modbus
     address: 1
     update_interval: 5min
@@ -508,6 +537,58 @@ sensor:
     accuracy_decimals: 0
     entity_category: diagnostic
 
+  - <<: *setting_tenths_s
+    name: BAS Timeout
+    address: 1153
+
+  # Service notification: months, run hours and cycles (stored in tens).
+  - platform: modbus_controller
+    modbus_controller_id: boiler_slow
+    name: Service Reminder Months
+    address: 1154
+    lambda: |-
+      if (data.size() != 90) return item->get_raw_state();  // not the r1152-r1196 reply (see "Reply length")
+      return x;
+    register_type: holding
+    value_type: U_WORD
+    accuracy_decimals: 0
+    entity_category: diagnostic
+
+  - platform: modbus_controller
+    modbus_controller_id: boiler_slow
+    name: Service Reminder Hours
+    address: 1155
+    lambda: |-
+      if (data.size() != 90) return item->get_raw_state();  // not the r1152-r1196 reply (see "Reply length")
+      return x;
+    register_type: holding
+    value_type: U_WORD
+    unit_of_measurement: "h"
+    accuracy_decimals: 0
+    entity_category: diagnostic
+
+  - platform: modbus_controller
+    modbus_controller_id: boiler_slow
+    name: Service Reminder Cycles
+    address: 1156
+    lambda: |-
+      if (data.size() != 90) return item->get_raw_state();  // not the r1152-r1196 reply (see "Reply length")
+      return x;
+    register_type: holding
+    value_type: U_WORD
+    accuracy_decimals: 0
+    entity_category: diagnostic
+    filters:
+      - multiply: 10
+
+  - <<: *setting_tenths_s
+    name: Service Mode Delay
+    address: 1158
+
+  - <<: *setting_temp_delta_f
+    name: Anti-Cycle Diff
+    address: 1160
+
   - <<: *setting_temp_delta_f
     name: DHW Boiler Offset
     address: 1184
@@ -559,6 +640,15 @@ sensor:
   - <<: *setting_tenths_s
     name: System Pump Delay
     address: 1258
+    lambda: |-
+      if (data.size() != 68) return item->get_raw_state();  // not the r1256-r1289 reply (see "Reply length")
+      return x;
+
+  # The delta T a variable-speed boiler pump holds (display BLR PUMP DT).
+  - <<: *setting_temp_delta_f
+    name: Boiler Pump Delta T
+    address: 1262
+    reuse_previous_range: true   # across r1259-r1261 (see "Reply length")
     lambda: |-
       if (data.size() != 68) return item->get_raw_state();  // not the r1256-r1289 reply (see "Reply length")
       return x;
@@ -650,7 +740,7 @@ sensor:
     name: Power On Hours
     address: 1302
     lambda: |-
-      if (data.size() != 24) return item->get_raw_state();  // not the r1302-r1313 reply (see "Reply length")
+      if (data.size() != 32) return item->get_raw_state();  // not the r1302-r1317 reply (see "Reply length")
       return x;
     register_type: holding
     value_type: U_DWORD
@@ -665,7 +755,7 @@ sensor:
     name: Ignition Attempts
     address: 1304
     lambda: |-
-      if (data.size() != 24) return item->get_raw_state();  // not the r1302-r1313 reply (see "Reply length")
+      if (data.size() != 32) return item->get_raw_state();  // not the r1302-r1317 reply (see "Reply length")
       return x;
     register_type: holding
     value_type: U_DWORD
@@ -679,7 +769,7 @@ sensor:
     name: Ignitions
     address: 1306
     lambda: |-
-      if (data.size() != 24) return item->get_raw_state();  // not the r1302-r1313 reply (see "Reply length")
+      if (data.size() != 32) return item->get_raw_state();  // not the r1302-r1317 reply (see "Reply length")
       return x;
     register_type: holding
     value_type: U_DWORD
@@ -701,7 +791,7 @@ sensor:
     name: SH Run Time
     address: 1308
     lambda: |-
-      if (data.size() != 24) return item->get_raw_state();  // not the r1302-r1313 reply (see "Reply length")
+      if (data.size() != 32) return item->get_raw_state();  // not the r1302-r1317 reply (see "Reply length")
       return x;
     register_type: holding
     value_type: U_DWORD
@@ -716,7 +806,7 @@ sensor:
     name: SH Run Time Low Fire
     address: 1310
     lambda: |-
-      if (data.size() != 24) return item->get_raw_state();  // not the r1302-r1313 reply (see "Reply length")
+      if (data.size() != 32) return item->get_raw_state();  // not the r1302-r1317 reply (see "Reply length")
       return x;
     register_type: holding
     value_type: U_DWORD
@@ -731,7 +821,7 @@ sensor:
     name: SH Cycles
     address: 1312
     lambda: |-
-      if (data.size() != 24) return item->get_raw_state();  // not the r1302-r1313 reply (see "Reply length")
+      if (data.size() != 32) return item->get_raw_state();  // not the r1302-r1317 reply (see "Reply length")
       return x;
     register_type: holding
     value_type: U_DWORD
@@ -740,6 +830,177 @@ sensor:
     entity_category: diagnostic
 
   # How often the link watchdog has restarted the ESP (kept across restarts).
+  # ---- slow group: more settings (boiler_slow_1197 reads r1197-r1222, boiler_slow_1252 r1252-r1255) ----
+  - <<: *setting_temp_delta_f
+    modbus_controller_id: boiler_slow_1197
+    name: Outdoor 1 Shift
+    address: 1197
+    lambda: |-
+      if (data.size() != 52) return item->get_raw_state();  // not the r1197-r1222 reply (see "Reply length")
+      return x;
+
+  - <<: *setting_temp_delta_f
+    modbus_controller_id: boiler_slow_1197
+    name: Outdoor 2 Shift
+    address: 1198
+    lambda: |-
+      if (data.size() != 52) return item->get_raw_state();  // not the r1197-r1222 reply (see "Reply length")
+      return x;
+
+  - <<: *setting_temp_delta_f
+    modbus_controller_id: boiler_slow_1197
+    name: Outdoor 3 Shift
+    address: 1199
+    lambda: |-
+      if (data.size() != 52) return item->get_raw_state();  // not the r1197-r1222 reply (see "Reply length")
+      return x;
+
+  - <<: *setting_temp_delta_f
+    modbus_controller_id: boiler_slow_1197
+    name: SH Night Setback Offset
+    address: 1221
+    reuse_previous_range: true
+    lambda: |-
+      if (data.size() != 52) return item->get_raw_state();  // not the r1197-r1222 reply (see "Reply length")
+      return x;
+
+  - <<: *setting_temp_delta_f
+    modbus_controller_id: boiler_slow_1197
+    name: DHW Night Setback Offset
+    address: 1222
+    lambda: |-
+      if (data.size() != 52) return item->get_raw_state();  // not the r1197-r1222 reply (see "Reply length")
+      return x;
+
+  - <<: *setting_temp_delta_f
+    modbus_controller_id: boiler_slow_1252
+    name: Boost Temperature
+    address: 1252
+    lambda: |-
+      if (data.size() != 8) return item->get_raw_state();  // not the r1252-r1255 reply (see "Reply length")
+      return x;
+
+  - <<: *setting_temp_f
+    modbus_controller_id: boiler_slow_1252
+    name: Freeze Pump On
+    address: 1253
+    reuse_previous_range: true
+    lambda: |-
+      if (data.size() != 8) return item->get_raw_state();  // not the r1252-r1255 reply (see "Reply length")
+      if (x == 0) return NAN;
+      return (((int) x & 0x7FFF) - 9468) / 25.0f;
+
+  - <<: *setting_temp_f
+    modbus_controller_id: boiler_slow_1252
+    name: Freeze Burner On
+    address: 1254
+    reuse_previous_range: true
+    lambda: |-
+      if (data.size() != 8) return item->get_raw_state();  // not the r1252-r1255 reply (see "Reply length")
+      if (x == 0) return NAN;
+      return (((int) x & 0x7FFF) - 9468) / 25.0f;
+
+  - <<: *setting_temp_delta_f
+    modbus_controller_id: boiler_slow_1252
+    name: Freeze Burner Diff
+    address: 1255
+    lambda: |-
+      if (data.size() != 8) return item->get_raw_state();  // not the r1252-r1255 reply (see "Reply length")
+      return x;
+
+  # ---- slow group: DHW counters (boiler_slow, the same read as the counters above) ----
+  - platform: modbus_controller
+    modbus_controller_id: boiler_slow
+    name: DHW Run Time
+    address: 1314
+    lambda: |-
+      if (data.size() != 32) return item->get_raw_state();  // not the r1302-r1317 reply (see "Reply length")
+      return x;
+    register_type: holding
+    value_type: U_DWORD
+    unit_of_measurement: "h"
+    state_class: total_increasing
+    accuracy_decimals: 0
+    entity_category: diagnostic
+
+  - platform: modbus_controller
+    modbus_controller_id: boiler_slow
+    name: DHW Cycles
+    address: 1316
+    lambda: |-
+      if (data.size() != 32) return item->get_raw_state();  // not the r1302-r1317 reply (see "Reply length")
+      return x;
+    register_type: holding
+    value_type: U_DWORD
+    state_class: total_increasing
+    accuracy_decimals: 0
+    entity_category: diagnostic
+
+  # ---- slow group: pump and DHW recirculation block (boiler_slow_1602; reads r1602-r1608) ----
+  - <<: *setting_temp_delta_f
+    modbus_controller_id: boiler_slow_1602
+    name: DHW Circ Pump Offset
+    address: 1602
+    lambda: |-
+      if (data.size() != 14) return item->get_raw_state();  // not the r1602-r1608 reply (see "Reply length")
+      return x;
+
+  - <<: *setting_temp_delta_f
+    modbus_controller_id: boiler_slow_1602
+    name: DHW Circ Pump Diff
+    address: 1603
+    lambda: |-
+      if (data.size() != 14) return item->get_raw_state();  // not the r1602-r1608 reply (see "Reply length")
+      return x;
+
+  - platform: modbus_controller
+    modbus_controller_id: boiler_slow_1602
+    name: Mod Factor
+    address: 1604
+    lambda: |-
+      if (data.size() != 14) return item->get_raw_state();  // not the r1602-r1608 reply (see "Reply length")
+      return x;
+    register_type: holding
+    value_type: U_WORD
+    unit_of_measurement: "%"
+    accuracy_decimals: 0
+    entity_category: diagnostic
+    filters:
+      - multiply: 0.1
+
+  - platform: modbus_controller
+    modbus_controller_id: boiler_slow_1602
+    name: Boiler Pump Max Volts
+    address: 1607
+    reuse_previous_range: true
+    lambda: |-
+      if (data.size() != 14) return item->get_raw_state();  // not the r1602-r1608 reply (see "Reply length")
+      return x;
+    register_type: holding
+    value_type: U_WORD
+    unit_of_measurement: "V"
+    device_class: voltage
+    accuracy_decimals: 2
+    entity_category: diagnostic
+    filters:
+      - multiply: 0.01
+
+  - platform: modbus_controller
+    modbus_controller_id: boiler_slow_1602
+    name: Boiler Pump Standby Volts
+    address: 1608
+    lambda: |-
+      if (data.size() != 14) return item->get_raw_state();  // not the r1602-r1608 reply (see "Reply length")
+      return x;
+    register_type: holding
+    value_type: U_WORD
+    unit_of_measurement: "V"
+    device_class: voltage
+    accuracy_decimals: 2
+    entity_category: diagnostic
+    filters:
+      - multiply: 0.01
+
   - platform: template
     name: Link Watchdog Restarts
     state_class: total_increasing
@@ -921,6 +1182,29 @@ binary_sensor:
       return x;
     register_type: holding
     bitmask: 0x0400
+    entity_category: diagnostic
+
+  # Bit 3 of r1152: BMS TYPE, on = POWER (a BMS signal sets the firing rate), off = SETPOINT.
+  - platform: modbus_controller
+    modbus_controller_id: boiler_slow
+    name: BMS Power Mode
+    address: 1152
+    lambda: |-
+      if (data.size() != 90) return item->get_state();  // not the r1152-r1196 reply (see "Reply length")
+      return x;
+    register_type: holding
+    bitmask: 0x0008
+    entity_category: diagnostic
+
+  - platform: modbus_controller
+    modbus_controller_id: boiler_slow_1700
+    name: Vacation Mode
+    address: 1700
+    lambda: |-
+      if (data.size() != 2) return item->get_state();  // not the r1700 reply (see "Reply length")
+      return x;
+    register_type: holding
+    bitmask: 0x0001
     entity_category: diagnostic
 
   - platform: template
