@@ -302,9 +302,10 @@ script:
                         ESP_LOGW("controls", "r%d: main block CRC doesn't check out, not writing", r);
                         return;
                       }
-                      id(ctl_write_a).assign(v.begin(), v.begin() + 67);  // r1152-r1218, unchanged
                       v[r - 1152] = (uint16_t) id(ctl_pending_val);
                       v[132] = lochinvar_crc16(v, 132);
+                      // Split after the change, so a register in either half goes out with the new CRC.
+                      id(ctl_write_a).assign(v.begin(), v.begin() + 67);  // r1152-r1218
                       id(ctl_write_b).assign(v.begin() + 67, v.end());    // r1219-r1284, with the new CRC
                       ESP_LOGI("controls", "r%d: writing r1152-r1218 then r1219-r1284, CRC %u", r, v[132]);
                   - if:
