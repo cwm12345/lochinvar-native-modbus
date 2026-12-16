@@ -119,7 +119,7 @@ mqtt:
 ### Pinning and updating
 
 The `@esphome-v...` at the end of each line locks you to one release, so your setup won't change by
-surprise. To update, change the version in **both** lines and click **Install**. See
+surprise. To update, change the version in **every** line and click **Install**. See
 [CHANGELOG.md](CHANGELOG.md) for what changed.
 
 ### Changing the package
@@ -165,11 +165,66 @@ If the link stays down for 3 minutes, the ESP restarts itself. "Link Watchdog Re
 often that happened. If restarts don't bring it back, unplug the boiler's USB cable and plug it back
 in.
 
+## Changing settings (opt-in writes)
+
+Everything above only reads. If you also want to change a few settings from Home Assistant, there is a
+separate package for that, `packages/writes.yaml`. You only get it if you add it yourself, so read this
+first.
+
+Add it under the other two packages:
+
+```yaml
+packages:
+  transport: github://KB1RMA/lochinvar-native-modbus/esphome/packages/usb-ft232.yaml@esphome-v0.1.4 # x-release-please-version
+  boiler: github://KB1RMA/lochinvar-native-modbus/esphome/packages/boiler.yaml@esphome-v0.1.4 # x-release-please-version
+  writes: github://KB1RMA/lochinvar-native-modbus/esphome/packages/writes.yaml@esphome-v0.1.4 # x-release-please-version
+```
+
+Then turn on **Allow Writes**. It's with the device's configuration entities in Home Assistant, and it
+starts off. While it's off, every change is refused and the ESP log says so. It keeps its setting across
+restarts, and turning it on or off sends nothing to the boiler. Turn it off any time you want the boiler
+left alone.
+
+What you can change:
+
+| Setting | Register | Range | How it's written |
+|---|---|---|---|
+| DHW Tank Setpoint | r1286 | 110-140 °F | One register |
+| SH1, SH2 and SH3 Setpoint | r1287-r1289 | 70-140 °F | One register |
+| Vacation Mode | r1700 | Off or on | One register |
+| SH1 outdoor reset curve: Outdoor Low, Setpoint at Outdoor Low, Outdoor High, Setpoint at Outdoor High, Outdoor Shutdown | r1163-r1167 | Per setting, inside the display's own ranges | Whole settings block |
+| DHW Boiler Setpoint | r1181 | 120-180 °F | Whole settings block |
+| Boost Temperature | r1252 | 0-30 °F | Whole settings block |
+| Boiler Pump Delta T | r1262 | 10-40 °F | Whole settings block |
+| Boiler Pump Standby Volts | r1608 | 0-3.0 V | Whole pump block |
+
+Nothing else can be written. High limits, fan speeds, ignition and freeze protection are never on the list,
+and a value outside its range is refused.
+
+What to expect:
+
+- A one-register setting changes right away.
+- Most settings sit in a block guarded by a checksum, and the boiler ignores a write to one register
+  there. So the ESP reads the whole block, checks its checksum, changes the one value, works out the new
+  checksum and writes the block back. The boiler then saves and restarts its control for about 2 s, the
+  same as when you save a setting at the display. The link drops for up to a minute and the readings come
+  back by themselves. We've only made block changes with the burner off.
+- If the checksum read from the boiler doesn't add up, nothing is written. A write the boiler doesn't
+  accept changes nothing.
+- The number in Home Assistant is what the boiler reports after the write, not what you typed. If it
+  doesn't change, check the ESP log.
+- Nothing is written when the ESP starts up.
+
+This was worked out and tested on a WHB399N with firmware SIT 547_00. Other models or firmware could
+differ, so watch the display the first time you change something. The Docker container can't write
+at all.
+
 ## Files
 
 | Path | What it is |
 |---|---|
 | `packages/boiler.yaml` | The package: Modbus setup and every entity. Read-only. |
+| `packages/writes.yaml` | Optional: changes a short list of settings. See [Changing settings](#changing-settings-opt-in-writes). |
 | `packages/usb-ft232.yaml` | Transport: the ESP32-S3 as USB host for the boiler's FT232R chip |
 | `packages/uart.yaml` | Transport: the ESP32's own UART pins (untested) |
 | `lochinvar.yaml` | A complete device config built from the packages |

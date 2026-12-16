@@ -17,6 +17,12 @@ Keep findings in the map, README or CLAUDE.md; the history of how they were foun
   function 05/06/15/16/22/23 or any diagnostic function to the boiler. The user confirmed this explicitly.
   The pollers must have no write path at all. The container (`mqtt/internal/modbus`) hand-rolls function 03
   frames; don't add a Modbus library. `mqtt/internal/bridge/readonly_test.go` enforces this.
+- **The one exception is the opt-in `esphome/packages/writes.yaml`** (contributed and tested on a WHB399N).
+  Users add it themselves; no shipped config includes it except `esphome/tests/writes-esp32s3.yaml`. It writes
+  only through template entities, only registers in its WHITELIST table and inside their ranges, only while
+  its Allow Writes switch is on, and never at boot. `tools/check_esphome.py` enforces all of that. Never add
+  limits, fans, ignition or freeze settings to the whitelist, and never put a write path in `boiler.yaml`,
+  the transports or the container. The rule above still holds for sessions here: no writes from scripts or probes.
 - Ask before transmitting anything new to the boiler.
 - Don't commit or push without being asked.
 
@@ -32,7 +38,7 @@ root README) release neither.
   not move. `esphome/lochinvar.yaml` is the user's own device built from them and `esphome/tests/` holds extra
   configs CI compiles. Only `esphome/tests/` is excluded from the component: release-please's `exclude-paths`
   matches directories only, so a `fix:` to `lochinvar.yaml` still cuts an esphome release (use `chore:`). `tools/check_esphome.py` scans every ESPHome YAML
-  file: no write components or write keys, every address in the map, and `project.version` and the
+  file: no write components or write keys outside `writes.yaml`, every address in the map, and `project.version` and the
   `esphome/README.md` refs must equal the manifest's `esphome` entry.
 - **mqtt** (`mqtt/`, tags `mqtt-vX.Y.Z`, image `ghcr.io/kb1rma/lochinvar-native-modbus`): a Go module
   (`cmd/lochinvar-mqtt`, `internal/...`; deps go.bug.st/serial and paho.mqtt.golang, mochi-mqtt only in tests),
@@ -65,6 +71,12 @@ root README) release neither.
   1700-1701, which a one-register scan found; a read that touches any invalid address fails whole).
 - Parameter blocks carry a CRC-16/MODBUS (init 0xFFFF, poly 0xA001, each register low byte first) in the register
   after them: 1284 over 1152-1283, 1610 over 1600-1609, 1505 over 1500-1504.
+- Writes (found on a WHB399N; what `writes.yaml` does): r1286-r1289 and r1700 sit outside the CRC blocks and
+  take a plain function 06 write at once. Inside a CRC block a single-register write, or one that doesn't start
+  at the block's first register, is acknowledged and ignored. What works: the whole block from its first
+  register with a correct CRC last (the main block is 133 registers, over the 123 a function 16 may carry, so
+  two writes back to back: 1152-1218, then 1219-1284). The control then saves and restarts for about 2 s
+  (r84 = 1) and the link drops for 30-45 s, the same as a save at the display.
 
 ## Known gotchas
 

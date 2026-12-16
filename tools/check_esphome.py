@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Check the ESPHome configs against registers/controller.yaml, enforce read-only, and check versions.
+"""Check the ESPHome configs against registers/controller.yaml, enforce read-only (except the opt-in
+writes package), and check versions.
 
 Every YAML file under esphome/ (except secrets) is checked on its own, so the packages are checked
 whether or not a device config includes them.
@@ -19,6 +20,23 @@ PACKAGE = ESPHOME / "packages" / "boiler.yaml"
 WRITE_COMPONENTS = {"switch", "number", "select", "output", "button", "light", "fan", "cover", "climate", "lock", "valve"}
 # Any of these keys on a modbus entity would let it send something other than a function 03 read.
 WRITE_KEYS = {"custom_command", "write_lambda", "use_write_multiple", "write_multiply"}
+# packages/writes.yaml is the one opt-in file allowed to write, through template numbers and switches, its own
+# WHITELIST table and the Allow Writes switch, and only to these registers. Never high limits, fans, ignition or
+# freeze. No other file may include it, except the configs in esphome/tests/ that CI builds.
+WRITES = ESPHOME / "packages" / "writes.yaml"
+ALLOW = "ctl_allow_writes"
+CONTROL_REGISTERS = {1163, 1164, 1165, 1166, 1167, 1181, 1252, 1262, 1286, 1287, 1288, 1289, 1608, 1700}
+# The modbus_client actions that send something other than a function 03 read. In writes.yaml a write's
+# start_address is a block start (whole-block CRC writes) or the whitelisted register controls_write
+# checked and left in ctl_pending_reg. Nowhere else may write at all.
+CLIENT_WRITES = {"modbus_client.write_single_register", "modbus_client.write_multiple_registers",
+                 "modbus_client.write_single_coil", "modbus_client.write_multiple_coils",
+                 "modbus_client.read_write_multiple_registers", "modbus_client.send"}
+CLIENT_READS = {"modbus_client.read_holding_registers"}
+BLOCK_STARTS = {1152, 1219, 1600}
+PENDING = "<lambda return id(ctl_pending_reg);>"
+# C++ that would write around the checks above.
+RAW_WRITE = re.compile(r"ModbusCommandItem|create_write|queue_pdu|write_single_register\(|write_multiple_registers\(")
 
 
 class Loader(yaml.SafeLoader):
@@ -27,6 +45,7 @@ class Loader(yaml.SafeLoader):
 
 Loader.add_constructor("!secret", lambda loader, node: f"<secret {node.value}>")
 Loader.add_constructor("!include", lambda loader, node: f"<include {node.value}>")
+Loader.add_constructor("!lambda", lambda loader, node: f"<lambda {node.value}>")
 
 
 def known_addresses(regmap):
@@ -39,10 +58,88 @@ def known_addresses(regmap):
     return addrs
 
 
+def client_actions(node):
+    """Every modbus_client.* action anywhere in a config, as (name, settings)."""
+    if isinstance(node, dict):
+        for k, v in node.items():
+            if isinstance(k, str) and k.startswith("modbus_client"):
+                yield k, v
+            yield from client_actions(v)
+    elif isinstance(node, list):
+        for item in node:
+            yield from client_actions(item)
+
+
+def check_client(path, cfg):
+    """modbus_client may only read holding registers, except writes.yaml's checked writes."""
+    errors = []
+    if "modbus_client" in cfg:
+        errors.append("a bare modbus_client device is not allowed (lambdas could write through it)")
+    if RAW_WRITE.search(path.read_text()):
+        errors.append("C++ write call in a lambda; writes go through the modbus_client actions only")
+    for name, conf in client_actions(cfg):
+        if name in CLIENT_READS:
+            continue
+        if path != WRITES or name not in CLIENT_WRITES - {"modbus_client.send", "modbus_client.write_single_coil",
+                                                            "modbus_client.write_multiple_coils",
+                                                            "modbus_client.read_write_multiple_registers"}:
+            errors.append(f"{name} is not allowed here (read-only)")
+            continue
+        start = conf.get("start_address")
+        if name == "modbus_client.write_multiple_registers" and start not in BLOCK_STARTS:
+            errors.append(f"{name}: start_address {start} is not a checksummed block start")
+        if name == "modbus_client.write_single_register" and start != PENDING:
+            errors.append(f"{name}: start_address must be the checked id(ctl_pending_reg), not {start}")
+    return errors
+
+
+def check_writes(path, cfg, known):
+    """writes.yaml may write, but only through template entities, only to CONTROL_REGISTERS, only while the
+    Allow Writes switch is on, and never at boot."""
+    errors = []
+    for comp in WRITE_COMPONENTS & cfg.keys():
+        if comp not in ("number", "switch"):
+            errors.append(f"write-capable component present: {comp}")
+        for ent in cfg[comp]:
+            if ent.get("platform") != "template":
+                errors.append(f"{ent.get('name')}: {comp} must be a template (writes go through controls_write)")
+    switches = {ent.get("id"): ent for ent in cfg.get("switch", [])}
+    allow = switches.pop(ALLOW, None)
+    if allow is None:
+        errors.append(f"no {ALLOW} switch")
+    elif (allow.get("optimistic") is not True or allow.get("restore_mode") not in ("RESTORE_DEFAULT_OFF", "ALWAYS_OFF")
+          or {"turn_on_action", "turn_off_action", "lambda"} & allow.keys()):
+        errors.append(f"{ALLOW} must be optimistic, start off (RESTORE_DEFAULT_OFF or ALWAYS_OFF) and have no actions")
+    for sid, ent in switches.items():
+        # Any other restore mode runs turn_on/turn_off_action in setup, which would write at boot.
+        if ent.get("restore_mode") != "DISABLED":
+            errors.append(f"{ent.get('name')}: switch must have restore_mode: DISABLED (no write at boot)")
+    text = path.read_text()
+    table = re.search(r"WHITELIST\[\] = \{(.*?)\n\s*\};", text, re.S)
+    if not table:
+        return errors + ["no WHITELIST table"]
+    if f"id({ALLOW}).state" not in text[table.end():table.end() + 600]:
+        errors.append(f"the whitelist check must also require id({ALLOW}).state")
+    regs = {int(r) for r in re.findall(r"\{(\d+),", table.group(1))}
+    if bad := regs - CONTROL_REGISTERS:
+        errors.append(f"WHITELIST has registers outside CONTROL_REGISTERS: {sorted(bad)}")
+    if bad := regs - known.keys():
+        errors.append(f"WHITELIST registers not in registers/controller.yaml: {sorted(bad)}")
+    called = {int(r) for r in re.findall(r"reg: (\d+)", text)}
+    if bad := called - regs:
+        errors.append(f"controls_write called for registers not in WHITELIST: {sorted(bad)}")
+    return errors
+
+
 def check_config(path, cfg, known):
     errors = []
+    if path == WRITES:
+        errors += check_writes(path, cfg, known)
+    elif "tests" not in path.relative_to(ESPHOME).parts and "writes.yaml" in path.read_text():
+        errors.append("only esphome/tests/ may include packages/writes.yaml; users add it themselves")
+    errors += check_client(path, cfg)
     for comp in cfg:
-        if comp in WRITE_COMPONENTS:
+        if comp in WRITE_COMPONENTS and path != WRITES:
             errors.append(f"write-capable component present: {comp}")
     for platform_list in (cfg.get("sensor", []), cfg.get("binary_sensor", []), cfg.get("text_sensor", [])):
         for ent in platform_list:

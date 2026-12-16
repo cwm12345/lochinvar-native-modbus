@@ -1,7 +1,9 @@
 # Lochinvar boiler controller: Modbus RTU register map
 #
 # Source: reverse-engineered from the controller's built-in serial port (no MODB-I-O board).
-# Every entry was observed with function 03 reads only. Nothing here is writable by design.
+# Every entry was observed with function 03 reads only. The bridges only read, except the opt-in
+# esphome/packages/writes.yaml, which writes a whitelisted few (r1163-r1167, r1181, r1252, r1262, r1286-r1289,
+# r1608, r1700). Its header explains how the control takes writes and why blocks are written whole.
 #
 # confidence:
 #   confirmed - matched a value read off the boiler display

@@ -1,0 +1,25 @@
+# CI build of the opt-in writes package on top of the ESP32-S3 USB host device, so its lambdas and
+# modbus_client actions are compiled. Not a working device: the Wi-Fi credentials are placeholders.
+
+esphome:
+  name: lochinvar-writes-test
+
+esp32:
+  board: esp32-s3-devkitc-1
+  framework:
+    type: esp-idf
+
+logger:
+
+wifi:
+  ssid: ci
+  password: ci-password
+
+mqtt:
+  broker: 192.168.1.10
+  topic_prefix: lochinvar
+
+packages:
+  transport: !include ../packages/usb-ft232.yaml
+  boiler: !include ../packages/boiler.yaml
+  writes: !include ../packages/writes.yaml

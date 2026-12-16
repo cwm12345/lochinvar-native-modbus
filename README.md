@@ -91,20 +91,28 @@ default. You can turn them on if you want to help map them.
 This diagram is part of a full example dashboard. It is laid out like the boiler's own screen, and
 the pipes animate while a pump runs. Copy it from [docs/dashboard](docs/dashboard/README.md).
 
-## It only reads. It never writes.
+## It only reads, unless you opt in to writes
 
 A boiler is a gas appliance, so this matters. Modbus has commands that read values and commands that
-write them. This project only ever sends the read command (function 03).
+write them. Out of the box, this project only ever sends the read command (function 03).
 
 - The ESPHome package has no switches, buttons, number boxes or other controls.
 - The Docker container builds its own Modbus messages, and the only kind it can build is a read.
-- Automatic checks run on every change. They fail if anything that could write to the boiler is added.
+- Automatic checks run on every change. They fail if anything that could write to the boiler is added
+  outside the optional writes package.
+
+**Optional writes (ESPHome only).** A separate package, `writes.yaml`, can change a short list of settings:
+the SH1-SH3 and DHW set points, the SH1 outdoor reset curve, Boost Temperature, two pump settings and
+Vacation Mode. You only get it if you add it to your config yourself, and it writes nothing until you turn
+on its **Allow Writes** switch. Limits, fans, ignition and freeze protection are never written. See
+[Changing settings](esphome/README.md#changing-settings-opt-in-writes) before you add it.
 
 The boiler's display and buttons keep working as normal while the bridge is plugged in.
 
 ## Limits and known problems
 
-- **No control.** You can't change set points or turn the boiler on or off. If you need that, see
+- **Little control.** The optional writes package changes a short list of settings, and only from
+  ESPHome. Nothing here turns the boiler on or off. If you need that, see
   [Not the MODB-I-O board](#not-the-modb-i-o-board).
 - **No lockout codes yet.** Our boiler hasn't locked out, so we don't know how lockouts look. A
   lockout should show as "Unknown (n)" in Boiler Status. Please open an issue if you see one.
@@ -131,7 +139,7 @@ project does **not** use that board, and their registers don't match. If you hav
 | Cost | You buy the board and wire it in | Free. A USB cable into the display |
 | Registers | Documented by Lochinvar | Worked out by us. A few are still guesses |
 | Data | Its own register list | Flame signal, burner stage, fan, pump, counters and more |
-| Control | Can turn the boiler on or off and change the set point | Read-only. It can't change anything |
+| Control | Can turn the boiler on or off and change the set point | Read-only by default. An opt-in ESPHome package changes a short list of settings |
 | Fault codes | Has status and lockout codes | Lockout codes not found yet |
 | Wiring | RS-485: long runs, handles electrical noise | USB: short cable. The link has dropped a few times |
 | Updates | Lochinvar documents its registers | A controller update could move the registers |
@@ -184,8 +192,9 @@ in between means it is short cycling.
 **Do I need the MODB-I-O board?** No. This project uses the USB port that is already on the display.
 See [Not the MODB-I-O board](#not-the-modb-i-o-board).
 
-**Can it change my set point or turn the boiler on?** No. It is read-only on purpose. See
-[It only reads. It never writes.](#it-only-reads-it-never-writes)
+**Can it change my set point or turn the boiler on?** Not out of the box. It is read-only on purpose.
+The optional writes package can change the set points and a few other settings, but it can't turn the
+boiler on or off. See [It only reads, unless you opt in to writes](#it-only-reads-unless-you-opt-in-to-writes).
 
 **Will it work on my Armor, Knight XL, KHN or WHN?** Probably, if it has the same display and port.
 We haven't tested those yet. See [Which boilers this works on](#which-boilers-this-works-on).
@@ -242,7 +251,7 @@ an issue and describe it. Please don't post whole log files.
 | `tools/probe/` | Read-only scripts that read the boiler from a laptop |
 | `tools/analysis/` | Scripts that check the map against saved logs |
 | `tools/check_registers.py` | Checks the register map for mistakes |
-| `tools/check_esphome.py` | Checks the ESPHome files: no writes, every register in the map, versions match |
+| `tools/check_esphome.py` | Checks the ESPHome files: no writes outside the opt-in package, every register in the map, versions match |
 
 ```bash
 python3 -m venv .venv && .venv/bin/pip install -r requirements.txt

@@ -83,6 +83,7 @@ jobs:
         config:
           - esphome/lochinvar.yaml # ESP32-S3, esp-idf, USB host FT232
           - esphome/tests/uart-esp32.yaml # ESP32, Arduino, GPIO UART
+          - esphome/tests/writes-esp32s3.yaml # ESP32-S3, esp-idf, opt-in writes package
     steps:
       - uses: actions/checkout@v7
 
