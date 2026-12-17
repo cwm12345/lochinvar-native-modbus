@@ -14,7 +14,8 @@
 #
 # What it writes, and how (the controller's own USB port, Modbus RTU):
 #   - Plain registers, one function 06 write each: DHW Tank Setpoint (r1286), SH1-SH3 Setpoint (r1287-r1289)
-#     and Vacation Mode (r1700). The control takes these at once, with no restart.
+#     and Vacation Mode (r1700). The control takes these at once, with no restart. They are still kept
+#     (Vacation Mode survives a power cycle), so don't drive them from a control loop.
 #   - Registers inside a checksummed parameter block: the SH1 outdoor reset curve (r1163-r1167), DHW Boiler
 #     Setpoint (r1181), Boost Temperature (r1252), Boiler Pump Delta T (r1262) and Boiler Pump Standby Volts
 #     (r1608). The control ignores any write into these blocks unless it is the whole block, from its first
@@ -39,18 +40,19 @@
 #     degrees. The SH1 curve must stay in order: Outdoor Low below Outdoor High, the setpoint at Outdoor Low
 #     at or above the one at Outdoor High, Outdoor Shutdown above Outdoor Low.
 #   - Block writes (each a save and restart of the control) are limited to one every 10 minutes, counted from
-#     boot too, so none goes out in the first 10 minutes after the ESP starts, and wait while the burner is
-#     lit or wanted (Flame Present, Burner Request). The plain registers have neither limit: they don't save
-#     or restart anything.
+#     boot too, so none goes out in the first 10 minutes after the ESP starts, and are refused while the
+#     burner is lit or wanted (Flame Present and Burner Request, as of boiler.yaml's last 5 s read). The plain
+#     registers have neither limit: they don't restart anything.
 #   - If the first half of a main-block write isn't acknowledged, the second half isn't sent.
 #   - One write at a time: each waits for the one before to be acknowledged, refused or dropped (30 s).
 #   - Every number re-reads the boiler after a write; the state shown is what the boiler holds, never the
-#     value asked for.
+#     value asked for. The log says whether the write took; if that read fails it's retried every 30 s.
 #   - Nothing writes at boot.
 #
-# ESPHome: reads and writes go through the modbus_client actions (2026.9+). Each action is its own device on
-# the hub, which routes its reply back to it alone, so the reply-length rule in boiler.yaml ("Reply length")
-# doesn't apply to them.
+# ESPHome: reads and writes go through the modbus_client actions (2026.9+). They don't wait for their replies;
+# what follows a read or write runs from its on_response, on_error, on_no_response or on_not_sent. The hub
+# matches a reply by address, function and length, and the lengths here (15, 67, 71, 11, 1) differ from
+# boiler.yaml's; every handler checks values.size() as well.
 
 globals:
   # Last good read of r1152-r1289 (138 registers) and r1600-r1610 (11), for the numbers' states.
@@ -96,6 +98,13 @@ globals:
     initial_value: "false"
   # millis() when the last block write went out, for the 10 minute limit. 0 at boot counts as one, so no
   # block write goes out in the first 10 minutes after a start and a boot loop can't repeat saves.
+  # The write that just went out, checked against the next read of its register (0 = nothing to check).
+  - id: ctl_verify_reg
+    type: int
+    initial_value: "0"
+  - id: ctl_verify_val
+    type: int
+    initial_value: "0"
   - id: ctl_last_block_ms
     type: uint32_t
     initial_value: "0"
@@ -109,7 +118,8 @@ globals:
 
 script:
   # Read every register the controls show, then publish them. Runs every 5 min and after each write.
-  # Each modbus_client action is its own device on the hub, so its reply comes back to it alone.
+  # Replies are matched to requests by address, function and length; boiler.yaml's reads use other lengths
+  # and every handler here checks values.size().
   - id: controls_refresh
     mode: single
     then:
@@ -156,6 +166,13 @@ script:
                 std::vector<uint16_t> all = id(ctl_part);
                 all.insert(all.end(), values.begin(), values.end());
                 id(ctl_main) = all;
+                const int vr = id(ctl_verify_reg);
+                if (vr >= 1152 && vr < 1152 + (int) all.size()) {
+                  const int now = all[vr - 1152];
+                  if (now == id(ctl_verify_val)) ESP_LOGI("controls", "r%d now reads %d: the write took", vr, now);
+                  else ESP_LOGW("controls", "r%d reads %d, not %d: the boiler didn't take the write", vr, now, id(ctl_verify_val));
+                  id(ctl_verify_reg) = 0;
+                }
                 id(controls_publish).execute();
       - modbus_client.read_holding_registers:
           modbus_id: boiler_modbus
@@ -166,6 +183,13 @@ script:
             - lambda: |-
                 if (values.size() != 11) return;
                 id(ctl_pump).assign(values.begin(), values.end());
+                const int vr = id(ctl_verify_reg);
+                if (vr >= 1600 && vr < 1611) {
+                  const int now = values[vr - 1600];
+                  if (now == id(ctl_verify_val)) ESP_LOGI("controls", "r%d now reads %d: the write took", vr, now);
+                  else ESP_LOGW("controls", "r%d reads %d, not %d: the boiler didn't take the write", vr, now, id(ctl_verify_val));
+                  id(ctl_verify_reg) = 0;
+                }
                 id(controls_publish).execute();
       - modbus_client.read_holding_registers:
           modbus_id: boiler_modbus
@@ -174,7 +198,15 @@ script:
           count: 1
           on_response:
             - lambda: |-
-                if (values.size() == 1) id(ctl_vacation).publish_state(values[0] != 0);
+                if (values.size() != 1) return;
+                const int vr = id(ctl_verify_reg);
+                if (vr == 1700) {
+                  const int now = values[0];
+                  if (now == id(ctl_verify_val)) ESP_LOGI("controls", "r%d now reads %d: the write took", vr, now);
+                  else ESP_LOGW("controls", "r%d reads %d, not %d: the boiler didn't take the write", vr, now, id(ctl_verify_val));
+                  id(ctl_verify_reg) = 0;
+                }
+                id(ctl_vacation).publish_state(values[0] != 0);
 
   - id: controls_publish
     mode: queued
@@ -215,6 +247,7 @@ script:
   # whatever called it. Queued, and each run waits for its write to finish, so writes never overlap.
   - id: controls_write
     mode: queued
+    max_runs: 5   # up to 5 waiting; ESPHome drops (and logs) any beyond that
     parameters:
       reg: int
       raw: int
@@ -300,6 +333,10 @@ script:
                     - lambda: |-
                         ESP_LOGW("controls", "read before writing: no reply, not writing");
                         id(ctl_busy) = false;
+                on_not_sent:
+                  - lambda: |-
+                      ESP_LOGW("controls", "read before writing: not sent (the link was reset), not writing");
+                      id(ctl_busy) = false;
       - if:
           condition:
             lambda: |-
@@ -326,6 +363,10 @@ script:
                     - lambda: |-
                         ESP_LOGW("controls", "read before writing: no reply, not writing");
                         id(ctl_busy) = false;
+                on_not_sent:
+                  - lambda: |-
+                      ESP_LOGW("controls", "read before writing: not sent (the link was reset), not writing");
+                      id(ctl_busy) = false;
       - if:
           condition:
             lambda: |-
@@ -352,6 +393,11 @@ script:
                     - lambda: |-
                         ESP_LOGW("controls", "read before writing: no reply, not writing");
                         id(ctl_busy) = false;
+
+                on_not_sent:
+                  - lambda: |-
+                      ESP_LOGW("controls", "read before writing: not sent (the link was reset), not writing");
+                      id(ctl_busy) = false;
 
       # Wait until the write is done or refused (every path clears ctl_busy), give a block write's restart a
       # moment, then re-read. A write that hasn't finished in 30 s is dropped: controls_commit won't act on it.
@@ -493,6 +539,8 @@ script:
           } else {
             ESP_LOGI("controls", "r%d: %d -> %d, one function 06 write", r, cur, val);
           }
+          id(ctl_verify_reg) = r;
+          id(ctl_verify_val) = val;
           id(ctl_go) = true;
 
       # Plain registers: one function 06 write.
@@ -521,6 +569,11 @@ script:
                         ESP_LOGW("controls", "write: no reply");
                         id(ctl_busy) = false;
 
+                on_not_sent:
+                  - lambda: |-
+                      ESP_LOGW("controls", "write: not sent (the link was reset)");
+                      id(ctl_busy) = false;
+
       # Pump block r1600-r1610: one function 16 write.
       - if:
           condition:
@@ -547,6 +600,11 @@ script:
                     - lambda: |-
                         ESP_LOGW("controls", "pump block write: no reply");
                         id(ctl_busy) = false;
+
+                on_not_sent:
+                  - lambda: |-
+                      ESP_LOGW("controls", "pump block write: not sent (the link was reset)");
+                      id(ctl_busy) = false;
 
       # Main block r1152-r1284: two function 16 writes back to back. The second goes out from the first's
       # acknowledgment, so it is never sent if the first half wasn't taken.
@@ -586,6 +644,10 @@ script:
                                 - lambda: |-
                                     ESP_LOGW("controls", "main block write 2: no reply");
                                     id(ctl_busy) = false;
+                            on_not_sent:
+                              - lambda: |-
+                                  ESP_LOGW("controls", "main block write 2: not sent (the link was reset)");
+                                  id(ctl_busy) = false;
                       else:
                         - lambda: |-
                             ESP_LOGW("controls", "main block write 1 acknowledged too late, second half not sent");
@@ -600,11 +662,26 @@ script:
                         ESP_LOGW("controls", "main block write 1: no reply, second half not sent");
                         id(ctl_busy) = false;
 
-# Every 5 min, like boiler.yaml's settings reads, so a change made at the display shows up here too.
+                on_not_sent:
+                  - lambda: |-
+                      ESP_LOGW("controls", "main block write 1: not sent (the link was reset), second half not sent");
+                      id(ctl_busy) = false;
+
+# Every 5 min, like boiler.yaml's settings reads, so a change made at the display shows up here too. Every
+# 30 s until the first good read after boot (firmware string and both blocks), and after a write until the
+# read that checks it comes back (a block write's restart can make the first one fail).
 interval:
   - interval: 5min
     then:
       - script.execute: controls_refresh
+  - interval: 30s
+    then:
+      - if:
+          condition:
+            lambda: |-
+              return !id(ctl_fw_checked) || id(ctl_main).empty() || id(ctl_pump).empty() || id(ctl_verify_reg) != 0;
+          then:
+            - script.execute: controls_refresh
 
 # Shared fields for the numbers below. State comes from controls_refresh, never from the value asked for.
 .ctl_temp: &ctl_temp

@@ -214,8 +214,9 @@ What to expect:
 - Before every write, the ESP reads the setting again. If the boiler already holds that value, nothing is
   written. If the current value isn't something that setting can hold, or the controller's firmware string
   doesn't say it's a 938 control, the write is refused: that would mean a different register layout.
-- A one-register setting changes right away. These don't save or restart anything, so there's no limit on
-  how often (vacation mode on an away automation is fine).
+- A one-register setting changes right away and doesn't restart anything, so there's no limit on how
+  often (vacation mode on an away automation is fine). The boiler does keep them (vacation mode survives a
+  power cycle), so don't drive them from a control loop.
 - Most settings sit in a block guarded by a checksum, and the boiler ignores a write to one register
   there. So the ESP reads the whole block, checks its checksum, changes the one value, works out the new
   checksum and writes the block back. The boiler then saves and restarts its control for about 2 s, the
@@ -229,9 +230,11 @@ What to expect:
 - One change at a time: each waits for the one before it to finish.
 - The settings here are read every 5 minutes (and right after a change), so a change made at the display
   shows up within 5 minutes.
-- The number in Home Assistant is what the boiler reports after the write, not what you typed. If it
-  doesn't change, check the ESP log.
-- Nothing is written when the ESP starts up.
+- The number in Home Assistant is what the boiler reports after the write, not what you typed, and the
+  ESP log says whether the write took. If the read right after a block write fails (the restart), it's
+  tried again every 30 s.
+- Nothing is written when the ESP starts up. If you use MQTT, don't send retained commands to these
+  entities: the broker would send a retained command again every time the ESP reconnects.
 
 This was worked out and tested on a WHB399N with firmware SIT 547_00. Other models or firmware could
 differ, so watch the display the first time you change something. The Docker container can't write

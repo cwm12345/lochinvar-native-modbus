@@ -133,6 +133,23 @@ def check_writes(path, cfg, known):
         errors.append(f"WHITELIST has registers outside CONTROL_REGISTERS: {sorted(bad)}")
     if bad := regs - known.keys():
         errors.append(f"WHITELIST registers not in registers/controller.yaml: {sorted(bad)}")
+    # Every write action must sit under an `if` whose condition requires id(ctl_go), set only by
+    # controls_commit when every check passed.
+    def writes_under(node, guarded):
+        bad = 0
+        if isinstance(node, dict):
+            for k, v in node.items():
+                if k.startswith("modbus_client.write") and not guarded:
+                    bad += 1
+                g = guarded
+                if k == "if" and isinstance(v, dict) and "id(ctl_go)" in str(v.get("condition", "")):
+                    g = True
+                bad += writes_under(v, g)
+        elif isinstance(node, list):
+            bad += sum(writes_under(x, guarded) for x in node)
+        return bad
+    if n := writes_under(cfg.get("script", []), False):
+        errors.append(f"{n} modbus_client write(s) not under an `if` that requires id(ctl_go)")
     called = {int(r) for r in re.findall(r"reg: (\d+)", text)}
     if bad := called - regs:
         errors.append(f"controls_write called for registers not in WHITELIST: {sorted(bad)}")

@@ -45,7 +45,20 @@ MUTATIONS = [
     ("if (!plain && millis() - id(ctl_last_block_ms) < 600000) {", "if (false) {"),
     ("if (!known || id(flame_present).state || id(burner_request).state) {", "if (!known || id(flame_present).state) {"),
     ("if (r == 0 || !id(ctl_busy) || id(ctl_committed)) return;", "if (r == 0) return;"),
+    ("id(ctl_snap).clear();", ""),
+    ("id(ctl_write_b).clear();", ""),
+    ("id(ctl_verify_reg) = r;", "id(ctl_verify_reg) = 0;"),
+    ("{1181, 0x8000 | (9468 + 120 * 25), 0x8000 | (9468 + 180 * 25)}", "{1181, 0x8000 | (9468 + 120 * 25), 0x8000 | (9468 + 240 * 25)}"),
+    ("{1608, 0, 300}", "{1608, 0, 301}"),
 ]
+
+# What each setting may be written to, in its own units, as esphome/README.md lists them. The gate is
+# checked at both ends of each, and the Home Assistant numbers must offer exactly this range.
+RANGES = {
+    1163: (-20, 60), 1164: (70, 180), 1165: (40, 90), 1166: (60, 140), 1167: (40, 100), 1181: (120, 180),
+    1252: (0, 30), 1262: (10, 40), 1286: (110, 140), 1287: (70, 140), 1288: (70, 140), 1289: (70, 140),
+    1608: (0, 3.0), 1700: (0, 1),
+}
 
 
 class Loader(yaml.SafeLoader):
@@ -138,8 +151,10 @@ int main() {
       ctl_last_block_ms = last;
       now_ms = now;
       ctl_committed = true;  // must be cleared for a new write
+      ctl_snap = ctl_wpart = ctl_write_a = ctl_write_b = std::vector<uint16_t>(3, 7);  // left from a last write
       gate(reg, raw);
-      std::cout << ctl_pending_reg << ' ' << ctl_pending_val << ' ' << ctl_busy << ' ' << ctl_committed << '\n';
+      std::cout << ctl_pending_reg << ' ' << ctl_pending_val << ' ' << ctl_busy << ' ' << ctl_committed << ' '
+                << ctl_snap.size() + ctl_wpart.size() + ctl_write_a.size() + ctl_write_b.size() << '\n';
     } else {
       int reg, val, base, allow, flame, burner, known, busy, committed, n;
       uint32_t now, last;
@@ -159,7 +174,7 @@ int main() {
       ctl_busy = busy;
       ctl_committed = committed;
       commit();
-      std::cout << ctl_go << ' ' << ctl_busy << ' ' << ctl_committed << '\n';
+      std::cout << ctl_go << ' ' << ctl_busy << ' ' << ctl_committed << ' ' << ctl_verify_reg << ' ' << ctl_verify_val << '\n';
       dump(ctl_write_a);
       dump(ctl_write_b);
     }
@@ -229,6 +244,17 @@ def pump_block(crc=None, **over):
     return v
 
 
+def encode(reg, x):
+    """A setting's value as the register holds it."""
+    if reg in (1252, 1262):
+        return round(x * 25)
+    if reg == 1608:
+        return round(x * 100)
+    if reg == 1700:
+        return x
+    return temp(x)
+
+
 T = 600000  # the block-write limit, ms
 LATER = 10 * T  # long after boot and any block write
 
@@ -246,6 +272,13 @@ GATES = [
     ((1700, 1, 1, 1, 0, 1000), True, "reading it again"),
     ((1700, 2, 1, 1, 0, LATER), False, "not on the whitelist"),
 ]
+# Both ends of every range, and one step past each.
+for _r, (_lo, _hi) in RANGES.items():
+    _step = 0.01 if _r == 1608 else 1
+    for _x, _ok in ((_lo, True), (_hi, True), (_lo - _step, False), (_hi + _step, False)):
+        if _r == 1700 and not 0 <= _x <= 1:
+            _x = 2 if _x > 1 else -1
+        GATES.append(((_r, encode(_r, _x), 1, 1, 0, LATER), _ok, "reading it again" if _ok else "not on the whitelist"))
 
 
 def C(name, reg, val, base, block, go, frag, allow=1, now=LATER, last=0, flame=0, burner=0, known=1, busy=1, committed=0):
@@ -311,14 +344,16 @@ def run_cases(exe):
     out = subprocess.run([str(exe)], input=text, capture_output=True, text=True, check=True).stdout.splitlines()
     errors = []
     for i, (args, want, frag) in enumerate(GATES):
-        pend, val, busy, committed = map(int, out[2 * i].split())
+        pend, val, busy, committed, left = map(int, out[2 * i].split())
         log = out[2 * i + 1]
         if ((pend == args[0]) != want or frag not in log or (want and val != args[1])
-                or busy != int(want) or committed):
+                or busy != int(want) or committed or left):
             errors.append(f"gate {args}: pending r{pend}={val} busy={busy}, log '{log}' (want {'write' if want else 'refuse'}, '{frag}')")
     o = 2 * len(GATES)
     for i, c in enumerate(cases):
-        go, busy, committed = map(int, out[o + 4 * i].split())
+        go, busy, committed, vreg, vval = map(int, out[o + 4 * i].split())
+        if (vreg, vval) != ((c["reg"], c["val"]) if go else (0, 0)):
+            errors.append(f"{c['name']}: will check r{vreg}={vval} after the write")
         a = [int(x) for x in out[o + 4 * i + 1].split()][1:]
         b = [int(x) for x in out[o + 4 * i + 2].split()][1:]
         log = out[o + 4 * i + 3]
@@ -366,8 +401,28 @@ def build_and_run(text, tmp, tag):
     return run_cases(exe), ""
 
 
+def check_numbers(cfg):
+    """The Home Assistant numbers offer exactly RANGES, and each calls controls_write for its own register."""
+    errors, seen = [], set()
+    for n in cfg.get("number", []):
+        call = n["set_action"][0]["script.execute"]
+        reg = call["reg"]
+        seen.add(reg)
+        lo, hi = RANGES.get(reg, (None, None))
+        if (n.get("min_value"), n.get("max_value")) != (lo, hi):
+            errors.append(f"{n['name']}: offers {n.get('min_value')}..{n.get('max_value')}, RANGES says {lo}..{hi}")
+    if missing := set(RANGES) - seen - {1700}:
+        errors.append(f"no number for {sorted(missing)}")
+    return errors
+
+
 def main():
     text = WRITES.read_text(encoding="utf-8")
+    num_errors = check_numbers(yaml.load(text, Loader=Loader))
+    for e in num_errors:
+        print("FAIL:", e)
+    if num_errors:
+        return 1
     with tempfile.TemporaryDirectory() as tmp:
         errors, msg = build_and_run(text, tmp, "real")
         if errors is None:

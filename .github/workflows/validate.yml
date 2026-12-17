@@ -37,7 +37,8 @@ jobs:
       # package version that does not match the esphome entry in .release-please-manifest.json.
       - run: python tools/check_esphome.py
       # Compiles the safety checks in esphome/packages/writes.yaml (unchanged C++ lambdas) with g++ and
-      # runs them against made-up boiler reads: limits, curve order, CRC, cooldown, no-op writes.
+      # runs them against made-up boiler reads: limits, curve order, CRC, cooldown, no-op writes. Then it
+      # breaks the package on purpose a few dozen ways and checks that every broken version fails.
       - run: python tools/test_writes.py
 
   workflows:
