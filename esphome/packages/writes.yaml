@@ -444,7 +444,7 @@ script:
           if (!plain) {
             const bool known = id(flame_present).has_state() && id(burner_request).has_state();
             if (!known || id(flame_present).state || id(burner_request).state) {
-              ESP_LOGW("controls", "r%d: burner is on or about to light (or not read yet), block writes wait until it's off", r);
+              ESP_LOGW("controls", "r%d: burner is on or about to light (or not read yet), not writing; try again once it's off", r);
               return stop();
             }
           }
