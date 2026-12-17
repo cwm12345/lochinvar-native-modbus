@@ -37,8 +37,9 @@
 #     SH setpoints, and the setpoints on the SH1 curve, between MIN and MAX SH SETPT (r1189-r1190), in whole
 #     degrees. The SH1 curve must stay in order: Outdoor Low below Outdoor High, the setpoint at Outdoor Low
 #     at or above the one at Outdoor High, Outdoor Shutdown above Outdoor Low.
-#   - Block writes (each a save and restart of the control) are limited to one every 10 minutes. The plain
-#     registers have no limit: they don't save or restart anything.
+#   - Block writes (each a save and restart of the control) are limited to one every 10 minutes, counted from
+#     boot too, so none goes out in the first 10 minutes after the ESP starts. The plain registers have no
+#     limit: they don't save or restart anything.
 #   - If the first half of a main-block write isn't acknowledged, the second half isn't sent.
 #   - Every number re-reads the boiler after a write; the state shown is what the boiler holds, never the
 #     value asked for.
@@ -82,10 +83,11 @@ globals:
   - id: ctl_go
     type: bool
     initial_value: "false"
-  # When the last block write went out (for the 10 minute limit).
+  # When the last block write went out (for the 10 minute limit). Counts as sent at boot (millis() 0), so
+  # no block write goes out in the first 10 minutes after a start and a boot loop can't repeat saves.
   - id: ctl_block_sent
     type: bool
-    initial_value: "false"
+    initial_value: "true"
   - id: ctl_last_block_ms
     type: uint32_t
     initial_value: "0"

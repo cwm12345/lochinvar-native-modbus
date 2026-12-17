@@ -215,8 +215,8 @@ What to expect:
   checksum and writes the block back. The boiler then saves and restarts its control for about 2 s, the
   same as when you save a setting at the display. The link drops for up to a minute and the readings come
   back by themselves. We've only made block changes with the burner off. Because each one is a save and a
-  restart, block changes are limited to one every 10 minutes; a change sooner than that is refused and the
-  log says when to try again. Don't put these on a frequent automation.
+  restart, block changes are limited to one every 10 minutes, and none in the first 10 minutes after the
+  ESP starts; a change sooner than that is refused and the log says when to try again. Don't put these on a frequent automation.
 - If the checksum read from the boiler doesn't add up, nothing is written. A write the boiler doesn't
   accept changes nothing.
 - The number in Home Assistant is what the boiler reports after the write, not what you typed. If it

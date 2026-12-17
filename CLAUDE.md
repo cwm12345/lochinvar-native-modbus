@@ -23,7 +23,7 @@ Keep findings in the map, README or CLAUDE.md; the history of how they were foun
   its Allow Writes switch is on, never at boot, and only to a 938 control (firmware string r30-r44). Before each
   write it re-reads the register and its block: CRC must check, the current value must be in its SANE range,
   no-op writes are skipped, the boiler's own limits (r1188, r1189-r1190) and the SH1 curve order apply, and
-  block writes (a save and restart each) are limited to one per 10 min. `tools/check_esphome.py` enforces all of that. Never add
+  block writes (a save and restart each) are limited to one per 10 min, counted from boot too. `tools/check_esphome.py` enforces all of that. Never add
   limits, fans, ignition or freeze settings to the whitelist, and never put a write path in `boiler.yaml`,
   the transports or the container. The rule above still holds for sessions here: no writes from scripts or probes.
 - Ask before transmitting anything new to the boiler.

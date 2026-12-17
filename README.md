@@ -267,6 +267,7 @@ an issue and describe it. Please don't post whole log files.
 | `tools/analysis/` | Scripts that check the map against saved logs |
 | `tools/check_registers.py` | Checks the register map for mistakes |
 | `tools/check_esphome.py` | Checks the ESPHome files: no writes outside the opt-in package, every register in the map, versions match |
+| `tools/test_writes.py` | Compiles the opt-in writes package's safety checks and runs them against made-up boiler reads |
 
 ```bash
 python3 -m venv .venv && .venv/bin/pip install -r requirements.txt
