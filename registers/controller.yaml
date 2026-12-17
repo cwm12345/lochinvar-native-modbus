@@ -167,7 +167,7 @@ settings:
   - {name: fan_step_limits,          address: [1099, 1100, 1101, 1102], encoding: u16, confidence: likely, note: "250, 250, 50, 50; WinPro INCFAN, DECFAN, INCFAN_R, DECFAN_R (max fan change, then the same while running). r111 shows the active one"}
   # Installer settings.
   # The display saves when you leave the menu. The control then restarts for a few seconds (r84 = 1).
-  - {name: config_flags, address: 1152, encoding: u16, confidence: confirmed, note: "bit flags. Bit 10 (0x0400): ramp delay enabled. Bit 3 (0x0008): BMS TYPE, set = POWER, clear = SETPOINT. Both confirmed by changing them at the display. A WHB399N reads 0x1804 with BMS TYPE SETPOINT, so bits 2, 11 and 12 are set there and still unmapped"}
+  - {name: config_flags, address: 1152, encoding: u16, confidence: confirmed, note: "bit flags. Bit 10 (0x0400): ramp delay enabled. Bit 3 (0x0008): BMS TYPE, set = POWER, clear = SETPOINT. Both confirmed by changing them at the display. Bits 2, 11 and 12 have been seen set with BMS TYPE SETPOINT; unmapped"}
   - {name: bas_timeout, address: 1153, encoding: tenths_s, confidence: confirmed, note: "display BAS TIMEOUT (Control Modes); confirmed by changing it at the display (900 = 90 s)"}
   - {name: anti_cycle_time, address: 1157, encoding: tenths_s, confidence: confirmed, note: "confirmed by changing it at the display"}
   - {name: ramp_delay_step_1_time, address: 1272, encoding: tenths_s, confidence: confirmed, note: "confirmed by changing it at the display. Seconds, though the Service Manual gives the range as 0-40 min. Step 1 ends its set time after prepurge begins, so the timer starts with prepurge, not the flame. The ramp runs only at the start of a heat demand: a later rise in the same call goes from minimum to the wanted rate with no steps"}
@@ -191,7 +191,7 @@ settings:
   - {name: outdoor_reset_sh3_shutdown_diff, address: 1180, encoding: temp_delta_f, confidence: confirmed, note: "display OUTDOOR3 DIFF; matched the display"}
   - {name: dhw_boiler_setpoint,      address: 1181, encoding: temp_f, confidence: likely, note: "display DHW BLR SETPT; matched the display, and the only register with that value not otherwise assigned"}
   - {name: tank_setpoint_diff,       address: 1183, encoding: temp_delta_f, confidence: likely, note: "display TANK SP DIFF; matched the display, and the only register with that value outside the ramp delay steps and gradient limiting"}
-  - {name: setpoint_limits,          address: [1187, 1188, 1189, 1190], encoding: temp_f, confidence: likely, note: "tank min, tank max, SH min, SH max. TANK MIN SETPT and TANK MAX SETPT matched the display; 1189 held the same value as 1187, so which is tank min rests on order. 1189 / 1190 matched MIN SH SETPT 60 and MAX SH SETPT 190 on a WHB399N (1190 decodes to 189.9). A TANK MIN SETPT change did not show in any register; unresolved"}
+  - {name: setpoint_limits,          address: [1187, 1188, 1189, 1190], encoding: temp_f, confidence: likely, note: "tank min, tank max, SH min, SH max. TANK MIN SETPT and TANK MAX SETPT matched the display; 1189 held the same value as 1187, so which is tank min rests on order. 1189 / 1190 matched MIN SH SETPT and MAX SH SETPT on a WHB399N (the display rounds: 189.9 shows as 190). A TANK MIN SETPT change did not show in any register; unresolved"}
   - {name: dhw_boiler_offset, address: 1184, encoding: temp_delta_f, confidence: confirmed, note: "display DHW BLR OFFST; confirmed by changing it at the display"}
   - {name: dhw_boiler_differential, address: 1185, encoding: temp_delta_f, confidence: confirmed, note: "display DHW BLR DIFF; confirmed by changing it at the display"}
   - {name: sh1_offset, address: 1191, encoding: temp_delta_f, confidence: confirmed, note: "confirmed by changing it at the display"}
@@ -203,30 +203,30 @@ settings:
   - {name: outdoor_reset_sh1_shift, address: 1197, encoding: temp_delta_f, confidence: confirmed, note: "display OUTDOOR1 SHIFT; confirmed by changing it at the display"}
   - {name: outdoor_reset_sh2_shift, address: 1198, encoding: temp_delta_f, confidence: likely, note: "OUTDOOR2 SHIFT by position after 1197"}
   - {name: outdoor_reset_sh3_shift, address: 1199, encoding: temp_delta_f, confidence: likely, note: "OUTDOOR3 SHIFT by position"}
-  - {name: three_way_valve_time, address: 1220, encoding: u16, confidence: guess, note: "20 matched the display's 3-WAY VALVE TIME on a WHB399N (no unit shown); 20 is common, so placed by value and by position before the night setback offsets"}
+  - {name: three_way_valve_time, address: 1220, encoding: u16, confidence: guess, note: "matched the display's 3-WAY VALVE TIME on a WHB399N (no unit shown); the value is a common one, so placed by value and by position before the night setback offsets"}
   - {name: sh_night_setback_offset, address: 1221, encoding: temp_delta_f, confidence: confirmed, note: "display SH NSB OFFSET (General); confirmed by changing it at the display. The offsets sit right before the triggers, as in WinPro"}
   - {name: dhw_night_setback_offset, address: 1222, encoding: temp_delta_f, confidence: likely, note: "DHW NSB OFFSET by position after 1221"}
   - {name: night_setback_triggers,   address: [1223, 1224, 1225, 1226, 1227, 1228, 1229, 1230, 1231, 1232, 1233, 1234, 1235, 1236, 1237, 1238, 1239, 1240, 1241, 1242, 1243, 1244, 1245, 1246, 1247, 1248, 1249, 1250], encoding: u16, unit: min, confidence: likely, note: "minutes of the week from Sunday 00:00. WinPro lists 28 triggers: SH on 1-7, SH off 1-7, DHW on 1-7, DHW off 1-7. Inactive while the offsets are 0"}
   - {name: boost_temp, address: 1252, encoding: temp_delta_f, confidence: confirmed, note: "display BOOST TEMP (Outdoor Reset); confirmed by changing it at the display"}
-  - {name: freeze_protection,        address: [1253, 1254], encoding: temp_f, confidence: likely, note: "45 F pumps on, 37 F burner on (manual defaults and the protection text); 45 also matched FRZ PUMP ON on a WHB399N display"}
+  - {name: freeze_protection,        address: [1253, 1254], encoding: temp_f, confidence: likely, note: "45 F pumps on, 37 F burner on (manual defaults and the protection text); matched the display on a WHB399N and a KHB155N"}
   - {name: freeze_protection_burner_diff, address: 1255, encoding: temp_delta_f, confidence: likely, note: "5 F (manual default)"}
   - {name: boiler_pump_delay, address: 1256, encoding: tenths_s, confidence: confirmed, note: "confirmed by changing it at the display; r132 stays on this long after flame-out"}
   - {name: dhw_pump_delay, address: 1257, encoding: tenths_s, confidence: confirmed, note: "confirmed by changing it at the display"}
   - {name: system_pump_delay, address: 1258, encoding: tenths_s, confidence: confirmed, note: "confirmed by changing it at the display"}
-  - {name: pump_anti_seize,          address: [1259, 1260, 1261], encoding: tenths_s, confidence: guess, note: "20 s each (manual default; a WHB399N display shows SYS, BLR and DHW ANTI-SEIZE 00:20)"}
-  - {name: boiler_pump_delta_t, address: 1262, encoding: temp_delta_f, confidence: confirmed, note: "display BLR PUMP DT (Circulation Pumps), the delta T a variable-speed boiler pump holds; 500 = 20 F. Confirmed by changing it (20 -> 21 -> 20 F, the display followed)"}
+  - {name: pump_anti_seize,          address: [1259, 1260, 1261], encoding: tenths_s, confidence: guess, note: "20 s each (manual default; matched the SYS, BLR and DHW ANTI-SEIZE screens on a WHB399N)"}
+  - {name: boiler_pump_delta_t, address: 1262, encoding: temp_delta_f, confidence: confirmed, note: "display BLR PUMP DT (Circulation Pumps), the delta T a variable-speed boiler pump holds; 500 = 20 F. Confirmed by changing it at the display"}
   - {name: bms_voltages,             address: [1263, 1264, 1265, 1266, 1267], encoding: centivolts, confidence: guess, note: "3.00, 2.00, 10.00, 2.00, 1.00 V: boiler pump min volts, BMS volts at min / max, on volts, off differential (manual defaults)"}
   - {name: bms_rates,                address: [1268, 1269], encoding: u16, unit: percent, scale: 0.1, confidence: guess, note: "20 %, 100 %: BMS rate at min / max volts"}
   - {name: bms_setpoints,            address: [1270, 1271], encoding: temp_f, confidence: guess, note: "70, 180 F: BMS set point at min / max volts (manual defaults)"}
   - {name: sh_dhw_switch_time, address: 1161, encoding: tenths_s, confidence: confirmed, note: "display SH/DHW SW TIME; confirmed by changing it at the display"}
   - {name: dhw_sh_switch_time, address: 1162, encoding: tenths_s, confidence: confirmed, note: "display DHW/SH SW TIME; confirmed by changing it at the display"}
   - {name: dhw_fan_speed_max, address: 1159, encoding: u16, unit: rpm, confidence: confirmed, note: "display DHW MAX FAN; confirmed by changing it at the display"}
-  - {name: service_notification,     address: [1154, 1155, 1156], encoding: u16, confidence: likely, note: "months, run hours, cycles / 10. 13, 8760, 5000 matched a WHB399N display (SRV NOT. MONTH 13, RUN T 8760, CYC 50000) and the manual defaults; not changed. The cycles register holds tenths"}
-  - {name: service_mode_delay, address: 1158, encoding: tenths_s, confidence: likely, note: "display SERV MOD DLY (Functions); 6000 matched its 10:00 on a WHB399N, the only register with that value in the block. Not changed"}
+  - {name: service_notification,     address: [1154, 1155, 1156], encoding: u16, confidence: likely, note: "months, run hours, cycles / 10. Matched the display (SRV NOT. MONTH, RUN T, CYC) on a WHB399N and a KHB155N, and the manual defaults; not changed. The cycles register holds tenths"}
+  - {name: service_mode_delay, address: 1158, encoding: tenths_s, confidence: likely, note: "display SERV MOD DLY (Functions); matched the display on a WHB399N and a KHB155N, and the only register with that value in the block. Not changed"}
   - {name: anti_cycle_diff, address: 1160, encoding: temp_delta_f, confidence: confirmed, note: "display ANTI-CYC DIFF; confirmed by changing it at the display"}
-  # Pump and DHW recirculation block 1600-1609, with its own CRC in 1610. Found on a WHB399N; the
-  # 50-register scan chunks starting at 1406 hid it (any invalid address fails the whole chunk).
-  - {name: dhw_circ_pump_offset, address: 1602, encoding: temp_delta_f, confidence: likely, note: "display CIRC PMP OFFST (DHW Settings); 250 matched its 10 F, by position before 1603"}
+  # Pump and DHW recirculation block 1600-1609, with its own CRC in 1610. Found on a WHB399N; a KHB155N
+  # answers too. The 50-register scan chunks starting at 1406 hid it (any invalid address fails the whole chunk).
+  - {name: dhw_circ_pump_offset, address: 1602, encoding: temp_delta_f, confidence: likely, note: "display CIRC PMP OFFST (DHW Settings); matched the display on a WHB399N and a KHB155N, by position before 1603"}
   - {name: dhw_circ_pump_diff, address: 1603, encoding: temp_delta_f, confidence: confirmed, note: "display CIRC PMP DIFF; confirmed by changing it at the display"}
   - {name: mod_factor, address: 1604, encoding: u16, unit: percent, scale: 0.1, confidence: confirmed, note: "display MOD FACTOR (Anti-Cycling); confirmed by changing it at the display (1000 = 100 %, the display steps 10 %)"}
   - {name: boiler_pump_max_volts, address: 1607, encoding: centivolts, confidence: confirmed, note: "display BLR PUMP MAX V; confirmed by changing it at the display"}
@@ -251,4 +251,4 @@ unmapped_regions:
   - {range: [76, 78], note: "r76 and r78 are 0 except one-second blips (10-63, steps of about 10.5); r76 = r160 + 21 when both blip. Probably read skew; do not publish"}
   - {range: [160, 161], note: "Same one-second blips as r76 (r160 0-52, r161 116/158). Do not publish"}
   - {range: [956, 1005], note: "exception 2 (illegal address)"}
-  - {range: [1406, 2047], note: "exception 2 except r1500-r1505, r1600-r1610 and r1700-r1701 (one-register scan of a WHB399N). r1500-r1504 read 200, 400, 600, 800, 1000 and r1505 is their CRC-16/MODBUS; meaning unknown. In the pump block 1600 (1), 1601 (200), 1605 (0), 1606 (215 F as temp_f) and 1609 (1) are unmapped"}
+  - {range: [1406, 2047], note: "exception 2 except r1500-r1505, r1600-r1610 and r1700-r1701 (one-register scan of a WHB399N; 1600-1610 and 1700 also answer on a KHB155N). r1500-r1504 read 200, 400, 600, 800, 1000 and r1505 is their CRC-16/MODBUS; meaning unknown. In the pump block 1600 (1), 1601 (200), 1605 (0), 1606 (215 F as temp_f) and 1609 (1) are unmapped"}

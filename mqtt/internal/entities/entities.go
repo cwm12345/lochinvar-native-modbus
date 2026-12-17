@@ -317,15 +317,15 @@ var All = []Entity{
 	settingTime("dhw_pump_delay", "DHW Pump Delay", 1257),
 	settingTime("system_pump_delay", "System Pump Delay", 1258),
 	settingDelta("boiler_pump_delta_t", "Boiler Pump Delta T", 1262),
-	// Ramp delay: each step's time and firing rate limit.
-	{
-		Key: "ramp_delay_enabled", Name: "Ramp Delay Enabled", Component: BinarySensor, Group: Slow, Address: 1152, Words: 1,
-		Decode: decode.Bit(0x0400, false), EntityCategory: diagnostic,
-	},
 	// r1152 bit 3: BMS TYPE POWER (on) or SETPOINT (off).
 	{
 		Key: "bms_power_mode", Name: "BMS Power Mode", Component: BinarySensor, Group: Slow, Address: 1152, Words: 1,
 		Decode: decode.Bit(0x0008, false), EntityCategory: diagnostic,
+	},
+	// Ramp delay: each step's time and firing rate limit.
+	{
+		Key: "ramp_delay_enabled", Name: "Ramp Delay Enabled", Component: BinarySensor, Group: Slow, Address: 1152, Words: 1,
+		Decode: decode.Bit(0x0400, false), EntityCategory: diagnostic,
 	},
 	settingTime("ramp_delay_step_1_time", "Ramp Delay Step 1 Time", 1272),
 	settingTime("ramp_delay_step_2_time", "Ramp Delay Step 2 Time", 1273),

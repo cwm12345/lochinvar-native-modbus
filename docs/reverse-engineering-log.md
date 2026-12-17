@@ -368,7 +368,7 @@ between. The outlet reached within a few degrees of the SH1 setpoint just before
 
 ## Open questions / next steps
 
-1. Whether other SMART SYSTEM 938 boilers (KHN, WHN, WHB, Knight XL, Armor) use the same addresses.
+1. Whether other SMART SYSTEM 938 boilers (KHN, WHN, Knight XL, Armor) use the same addresses. A WHB399N does (PR 40).
 2. Status registers: partly done in session 2 (r84 codes, r85 timer, r137 anti-cycle, r140 burner request, r132
    boiler pump, demand and blower flags). Ignition (r84 = 7) seen in session 4. Still open: the long
    35 s prepurge in session 4; whether r129/r115 really are igniter and gas valve, now that the link stays

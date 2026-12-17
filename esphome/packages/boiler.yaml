@@ -829,7 +829,6 @@ sensor:
     accuracy_decimals: 0
     entity_category: diagnostic
 
-  # How often the link watchdog has restarted the ESP (kept across restarts).
   # ---- slow group: more settings (boiler_slow_1197 reads r1197-r1222, boiler_slow_1252 r1252-r1255) ----
   - <<: *setting_temp_delta_f
     modbus_controller_id: boiler_slow_1197
@@ -1001,6 +1000,7 @@ sensor:
     filters:
       - multiply: 0.01
 
+  # How often the link watchdog has restarted the ESP (kept across restarts).
   - platform: template
     name: Link Watchdog Restarts
     state_class: total_increasing
