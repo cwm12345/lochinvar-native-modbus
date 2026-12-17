@@ -199,16 +199,24 @@ What you can change:
 | Boiler Pump Standby Volts | r1608 | 0-3.0 V | Whole pump block |
 
 Nothing else can be written. High limits, fan speeds, ignition and freeze protection are never on the list,
-and a value outside its range is refused.
+and a value outside its range is refused. The boiler's own limits apply too: the tank setpoint can't go above
+TANK MAX SETPT, the SH setpoints (and the setpoints on the SH1 curve) stay between MIN and MAX SH SETPT, and
+the SH1 curve has to stay in order (Outdoor Low below Outdoor High, and so on).
 
 What to expect:
 
-- A one-register setting changes right away.
+- Before every write, the ESP reads the setting again. If the boiler already holds that value, nothing is
+  written. If the current value isn't something that setting can hold, or the controller's firmware string
+  doesn't say it's a 938 control, the write is refused: that would mean a different register layout.
+- A one-register setting changes right away. These don't save or restart anything, so there's no limit on
+  how often (vacation mode on an away automation is fine).
 - Most settings sit in a block guarded by a checksum, and the boiler ignores a write to one register
   there. So the ESP reads the whole block, checks its checksum, changes the one value, works out the new
   checksum and writes the block back. The boiler then saves and restarts its control for about 2 s, the
   same as when you save a setting at the display. The link drops for up to a minute and the readings come
-  back by themselves. We've only made block changes with the burner off.
+  back by themselves. We've only made block changes with the burner off. Because each one is a save and a
+  restart, block changes are limited to one every 10 minutes; a change sooner than that is refused and the
+  log says when to try again. Don't put these on a frequent automation.
 - If the checksum read from the boiler doesn't add up, nothing is written. A write the boiler doesn't
   accept changes nothing.
 - The number in Home Assistant is what the boiler reports after the write, not what you typed. If it

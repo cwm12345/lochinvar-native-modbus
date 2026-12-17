@@ -118,9 +118,17 @@ def check_writes(path, cfg, known):
     table = re.search(r"WHITELIST\[\] = \{(.*?)\n\s*\};", text, re.S)
     if not table:
         return errors + ["no WHITELIST table"]
-    if f"id({ALLOW}).state" not in text[table.end():table.end() + 600]:
+    gate = text[table.end():table.end() + 900]
+    if f"id({ALLOW}).state" not in gate:
         errors.append(f"the whitelist check must also require id({ALLOW}).state")
+    if "id(ctl_fw_ok)" not in gate:
+        errors.append("the whitelist check must also require the firmware check, id(ctl_fw_ok)")
     regs = {int(r) for r in re.findall(r"\{(\d+),", table.group(1))}
+    sane = re.search(r"SANE\[\] = \{(.*?)\n\s*\};", text, re.S)
+    if not sane:
+        errors.append("no SANE table (what each register can hold before it is written)")
+    elif (have := {int(r) for r in re.findall(r"\{(\d+),", sane.group(1))}) != regs:
+        errors.append(f"SANE and WHITELIST must list the same registers: {sorted(have ^ regs)}")
     if bad := regs - CONTROL_REGISTERS:
         errors.append(f"WHITELIST has registers outside CONTROL_REGISTERS: {sorted(bad)}")
     if bad := regs - known.keys():

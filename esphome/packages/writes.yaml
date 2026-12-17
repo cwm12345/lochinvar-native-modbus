@@ -29,9 +29,19 @@
 #   - Only the registers in WHITELIST below can be written, each only inside its range. Anything else is
 #     refused and logged. High limits, fan speeds, ignition and freeze protection are never on the list.
 #   - Nothing is written while Allow Writes is off.
+#   - Nothing is written unless the controller's firmware string (r30-r44) says it is a 938 control.
+#   - Before every write the ESP reads the register again, with its block. It refuses if the block's CRC
+#     doesn't check out or the register's current value is outside what it can hold (a different layout),
+#     and writes nothing if the boiler already holds the value.
+#   - The boiler's own limits apply on top of the whitelist: DHW Tank Setpoint up to TANK MAX SETPT (r1188),
+#     SH setpoints, and the setpoints on the SH1 curve, between MIN and MAX SH SETPT (r1189-r1190), in whole
+#     degrees. The SH1 curve must stay in order: Outdoor Low below Outdoor High, the setpoint at Outdoor Low
+#     at or above the one at Outdoor High, Outdoor Shutdown above Outdoor Low.
+#   - Block writes (each a save and restart of the control) are limited to one every 10 minutes. The plain
+#     registers have no limit: they don't save or restart anything.
+#   - If the first half of a main-block write isn't acknowledged, the second half isn't sent.
 #   - Every number re-reads the boiler after a write; the state shown is what the boiler holds, never the
 #     value asked for.
-#   - A block whose CRC doesn't check out on read is not written.
 #   - Nothing writes at boot.
 #
 # ESPHome: reads and writes go through the modbus_client actions (2026.9+). Each action is its own device on
@@ -62,6 +72,34 @@ globals:
   - id: ctl_pending_val
     type: int
     initial_value: "0"
+  # Fresh read taken just before a write: r1152-r1289 (138), r1600-r1610 (11) or r1700 (1), from ctl_snap_base.
+  - id: ctl_snap
+    type: std::vector<uint16_t>
+  - id: ctl_snap_base
+    type: int
+    initial_value: "0"
+  # Set by controls_check when every check passed and the write may go out.
+  - id: ctl_go
+    type: bool
+    initial_value: "false"
+  # The first half of a main-block write was acknowledged.
+  - id: ctl_half_ok
+    type: bool
+    initial_value: "false"
+  # When the last block write went out (for the 10 minute limit).
+  - id: ctl_block_sent
+    type: bool
+    initial_value: "false"
+  - id: ctl_last_block_ms
+    type: uint32_t
+    initial_value: "0"
+  # Firmware string r30-r44 read and checked once after boot.
+  - id: ctl_fw_checked
+    type: bool
+    initial_value: "false"
+  - id: ctl_fw_ok
+    type: bool
+    initial_value: "false"
 
 script:
   # Read every register the controls show, then publish them. Runs every minute and after each write.
@@ -69,6 +107,28 @@ script:
   - id: controls_refresh
     mode: single
     then:
+      # Once after boot: the firmware string must say this is a 938 control, or every write is refused.
+      - if:
+          condition:
+            lambda: |-
+              return !id(ctl_fw_checked);
+          then:
+            - modbus_client.read_holding_registers:
+                modbus_id: boiler_modbus
+                address: 1
+                start_address: 30
+                count: 15
+                on_response:
+                  - lambda: |-
+                      // Two characters per register, low byte first.
+                      std::string fw;
+                      for (uint16_t w : values)
+                        for (char ch : {char(w & 0xFF), char(w >> 8)})
+                          if (ch >= 32 && ch <= 126) fw += ch;
+                      id(ctl_fw_checked) = true;
+                      id(ctl_fw_ok) = fw.find("938") != std::string::npos;
+                      if (id(ctl_fw_ok)) ESP_LOGI("controls", "firmware \"%s\": a 938 control", fw.c_str());
+                      else ESP_LOGW("controls", "firmware \"%s\" is not a 938 control: every write will be refused", fw.c_str());
       - lambda: |-
           id(ctl_part).clear();
       - modbus_client.read_holding_registers:
@@ -176,22 +236,185 @@ script:
           for (const auto &a : WHITELIST)
             if (a.reg == reg && raw >= a.lo && raw <= a.hi) listed = true;
           const bool allowed = id(ctl_allow_writes).state;
-          const bool ok = listed && allowed;
+          const bool block = !((reg >= 1286 && reg <= 1289) || reg == 1700);
+          const uint32_t since = millis() - id(ctl_last_block_ms);
+          const bool cooling = block && id(ctl_block_sent) && since < 600000;
+          const bool ok = listed && allowed && id(ctl_fw_ok) && !cooling;
           id(ctl_pending_reg) = ok ? reg : 0;
           id(ctl_pending_val) = ok ? raw : 0;
+          id(ctl_go) = false;
+          id(ctl_snap).clear();
           id(ctl_write_a).clear();
           id(ctl_write_b).clear();
           id(ctl_wpart).clear();
           if (!listed) ESP_LOGW("controls", "refused: r%d = %d is not on the whitelist or out of range", reg, raw);
           else if (!allowed) ESP_LOGW("controls", "refused: r%d = %d, Allow Writes is off", reg, raw);
-          else ESP_LOGI("controls", "writing r%d = %d", reg, raw);
+          else if (!id(ctl_fw_ok)) ESP_LOGW("controls", "refused: r%d = %d, firmware not checked yet or not a 938 control", reg, raw);
+          else if (cooling) ESP_LOGW("controls", "refused: r%d = %d, one block write per 10 min, try again in %u s", reg, raw, (unsigned) ((600000 - since) / 1000));
+          else ESP_LOGI("controls", "r%d = %d: reading it again before writing", reg, raw);
+
+      # Read the register again, with its block, just before writing.
+      - if:
+          condition:
+            lambda: |-
+              int r = id(ctl_pending_reg);
+              return r != 0 && r != 1608 && r != 1700;
+          then:
+            - modbus_client.read_holding_registers:
+                modbus_id: boiler_modbus
+                address: 1
+                start_address: 1152
+                count: 67
+                on_response:
+                  - lambda: |-
+                      if (values.size() == 67) id(ctl_wpart).assign(values.begin(), values.end());
+            - modbus_client.read_holding_registers:
+                modbus_id: boiler_modbus
+                address: 1
+                start_address: 1219
+                count: 71
+                on_response:
+                  - lambda: |-
+                      if (values.size() != 71 || id(ctl_wpart).size() != 67) return;
+                      std::vector<uint16_t> v = id(ctl_wpart);
+                      v.insert(v.end(), values.begin(), values.end());  // r1152-r1289, 138 registers
+                      id(ctl_snap) = v;
+                      id(ctl_snap_base) = 1152;
+      - if:
+          condition:
+            lambda: |-
+              return id(ctl_pending_reg) == 1608;
+          then:
+            - modbus_client.read_holding_registers:
+                modbus_id: boiler_modbus
+                address: 1
+                start_address: 1600
+                count: 11
+                on_response:
+                  - lambda: |-
+                      if (values.size() != 11) return;
+                      id(ctl_snap).assign(values.begin(), values.end());
+                      id(ctl_snap_base) = 1600;
+      - if:
+          condition:
+            lambda: |-
+              return id(ctl_pending_reg) == 1700;
+          then:
+            - modbus_client.read_holding_registers:
+                modbus_id: boiler_modbus
+                address: 1
+                start_address: 1700
+                count: 1
+                on_response:
+                  - lambda: |-
+                      if (values.size() != 1) return;
+                      id(ctl_snap).assign(values.begin(), values.end());
+                      id(ctl_snap_base) = 1700;
+
+      # Every check on the fresh read. Sets ctl_go, and for a block write the words to send.
+      - lambda: |-
+          id(ctl_go) = false;
+          const int r = id(ctl_pending_reg), val = id(ctl_pending_val);
+          if (r == 0) return;
+          const bool pump = r == 1608, vac = r == 1700, plain = (r >= 1286 && r <= 1289) || vac;
+          const auto &v = id(ctl_snap);
+          const int base = id(ctl_snap_base);
+          if (v.size() != (pump ? 11u : vac ? 1u : 138u)) {
+            ESP_LOGW("controls", "r%d: read before writing failed, not writing", r);
+            return;
+          }
+          // CRC-16/MODBUS over the first n registers, each fed low byte first (what the control stores).
+          auto lochinvar_crc16 = [](const std::vector<uint16_t> &w, size_t n) {
+            uint16_t c = 0xFFFF;
+            for (size_t i = 0; i < n; i++)
+              for (uint8_t x : {uint8_t(w[i] & 0xFF), uint8_t(w[i] >> 8)}) {
+                c ^= x;
+                for (int b = 0; b < 8; b++) c = (c & 1) ? (c >> 1) ^ 0xA001 : c >> 1;
+              }
+            return c;
+          };
+          if (!vac && lochinvar_crc16(v, pump ? 10 : 132) != v[pump ? 10 : 132]) {
+            ESP_LOGW("controls", "r%d: block CRC doesn't check out, not writing", r);
+            return;
+          }
+          auto at = [&](int a) -> int { return v[a - base]; };
+          auto degf = [](int raw) -> int { return (int) lroundf(((raw & 0x7FFF) - 9468) / 25.0f); };
+          // SANE: what each register can hold now, in F for temperatures (wider than WHITELIST, so a value set
+          // at the display can still be changed). Anything else means the layout isn't what we think.
+          struct Sane { int reg; bool temp; int lo, hi; };
+          static const Sane SANE[] = {
+            {1163, true, -40, 100}, {1164, true, 32, 240}, {1165, true, 0, 120}, {1166, true, 32, 240},
+            {1167, true, 0, 120}, {1181, true, 32, 240}, {1252, false, 0, 50 * 25}, {1262, false, 0, 60 * 25},
+            {1286, true, 32, 240}, {1287, true, 32, 240}, {1288, true, 32, 240}, {1289, true, 32, 240},
+            {1608, false, 0, 1000}, {1700, false, 0, 1},
+          };
+          const int cur = at(r);
+          bool sane = false;
+          for (const auto &s : SANE)
+            if (s.reg == r) {
+              int x = s.temp ? degf(cur) : cur;
+              sane = (!s.temp || (cur & 0x8000)) && x >= s.lo && x <= s.hi;
+            }
+          if (!sane) {
+            ESP_LOGW("controls", "r%d reads %d, not something it can hold: not writing (different register layout?)", r, cur);
+            return;
+          }
+          if (cur == val) {
+            ESP_LOGI("controls", "r%d already holds %d, nothing to write", r, val);
+            return;
+          }
+          // The boiler's own limits, in whole degrees: TANK MAX SETPT r1188, MIN and MAX SH SETPT r1189-r1190.
+          if (r == 1286) {
+            int tmax = degf(at(1188));
+            if (tmax < 100 || tmax > 200 || degf(val) > tmax) {
+              ESP_LOGW("controls", "r1286: %d F is above the boiler's TANK MAX SETPT (%d F), not writing", degf(val), tmax);
+              return;
+            }
+          }
+          if ((r >= 1287 && r <= 1289) || r == 1164 || r == 1166) {
+            int lo = degf(at(1189)), hi = degf(at(1190));
+            if (lo < 32 || hi > 240 || lo >= hi || degf(val) < lo || degf(val) > hi) {
+              ESP_LOGW("controls", "r%d: %d F is outside the boiler's SH setpoint limits (%d-%d F), not writing", r, degf(val), lo, hi);
+              return;
+            }
+          }
+          // The SH1 outdoor reset curve stays in order with the new value in place.
+          if (r >= 1163 && r <= 1167) {
+            int c[5];
+            for (int i = 0; i < 5; i++) c[i] = degf(at(1163 + i));
+            c[r - 1163] = degf(val);
+            // c: outdoor low, setpoint at low, outdoor high, setpoint at high, outdoor shutdown
+            if (!(c[0] < c[2] && c[1] >= c[3] && c[4] > c[0])) {
+              ESP_LOGW("controls", "r%d: SH1 curve would be out of order (low %d F / %d F, high %d F / %d F, shutdown %d F), not writing",
+                       r, c[0], c[1], c[2], c[3], c[4]);
+              return;
+            }
+          }
+          if (pump) {
+            std::vector<uint16_t> w = v;
+            w[r - 1600] = (uint16_t) val;
+            w[10] = lochinvar_crc16(w, 10);
+            id(ctl_write_a) = w;
+            ESP_LOGI("controls", "r%d: %d -> %d, writing r1600-r1610 in one function 16 write, CRC %u", r, cur, val, w[10]);
+          } else if (!plain) {
+            std::vector<uint16_t> w(v.begin(), v.begin() + 133);  // r1152-r1284
+            w[r - 1152] = (uint16_t) val;
+            w[132] = lochinvar_crc16(w, 132);
+            // Split after the change, so a register in either half goes out with the new CRC.
+            id(ctl_write_a).assign(w.begin(), w.begin() + 67);  // r1152-r1218
+            id(ctl_write_b).assign(w.begin() + 67, w.end());    // r1219-r1284, with the new CRC
+            ESP_LOGI("controls", "r%d: %d -> %d, writing r1152-r1218 then r1219-r1284, CRC %u", r, cur, val, w[132]);
+          } else {
+            ESP_LOGI("controls", "r%d: %d -> %d, one function 06 write", r, cur, val);
+          }
+          id(ctl_go) = true;
 
       # Plain registers: one function 06 write.
       - if:
           condition:
             lambda: |-
               int r = id(ctl_pending_reg);
-              return (r >= 1286 && r <= 1289) || r == 1700;
+              return id(ctl_go) && ((r >= 1286 && r <= 1289) || r == 1700);
           then:
             - modbus_client.write_single_register:
                 modbus_id: boiler_modbus
@@ -209,142 +432,82 @@ script:
                     - lambda: |-
                         ESP_LOGW("controls", "write: no reply");
 
-      # Pump block r1600-r1609, CRC r1610: read it, check the CRC, change one register, one write.
+      # Pump block r1600-r1610: one function 16 write.
       - if:
           condition:
             lambda: |-
-              return id(ctl_pending_reg) == 1608;
+              return id(ctl_go) && id(ctl_pending_reg) == 1608 && id(ctl_write_a).size() == 11;
           then:
-            - modbus_client.read_holding_registers:
+            - lambda: |-
+                id(ctl_block_sent) = true;
+                id(ctl_last_block_ms) = millis();
+            - modbus_client.write_multiple_registers:
                 modbus_id: boiler_modbus
                 address: 1
                 start_address: 1600
-                count: 11
+                values: !lambda "return id(ctl_write_a);"
                 on_response:
                   - lambda: |-
-                      // CRC-16/MODBUS over the first n registers, each fed low byte first (what the control stores).
-                      auto lochinvar_crc16 = [](const std::vector<uint16_t> &w, size_t n) {
-                        uint16_t c = 0xFFFF;
-                        for (size_t i = 0; i < n; i++)
-                          for (uint8_t x : {uint8_t(w[i] & 0xFF), uint8_t(w[i] >> 8)}) {
-                            c ^= x;
-                            for (int b = 0; b < 8; b++) c = (c & 1) ? (c >> 1) ^ 0xA001 : c >> 1;
-                          }
-                        return c;
-                      };
-                      int r = id(ctl_pending_reg);
-                      if (r < 1600 || r > 1609 || values.size() != 11) return;
-                      std::vector<uint16_t> v(values.begin(), values.end());
-                      if (lochinvar_crc16(v, 10) != v[10]) {
-                        ESP_LOGW("controls", "r%d: pump block CRC doesn't check out, not writing", r);
-                        return;
-                      }
-                      v[r - 1600] = (uint16_t) id(ctl_pending_val);
-                      v[10] = lochinvar_crc16(v, 10);
-                      ESP_LOGI("controls", "r%d: writing r1600-r1610 in one function 16 write, CRC %u", r, v[10]);
-                      id(ctl_write_a) = v;
-                  - if:
-                      condition:
-                        lambda: |-
-                          return id(ctl_write_a).size() == 11;
-                      then:
-                        - modbus_client.write_multiple_registers:
-                            modbus_id: boiler_modbus
-                            address: 1
-                            start_address: 1600
-                            values: !lambda "return id(ctl_write_a);"
-                            on_response:
-                              - lambda: |-
-                                  ESP_LOGI("controls", "pump block write acknowledged");
-                            on_error:
-                              - lambda: |-
-                                  ESP_LOGW("controls", "pump block write refused (exception %d)", (int) exception_code);
+                      ESP_LOGI("controls", "pump block write acknowledged");
                 on_error:
                   - lambda: |-
-                      ESP_LOGW("controls", "pump block read failed, not writing");
+                      ESP_LOGW("controls", "pump block write refused (exception %d)", (int) exception_code);
                 on_no_response:
                   then:
                     - lambda: |-
-                        ESP_LOGW("controls", "pump block read: no reply, not writing");
+                        ESP_LOGW("controls", "pump block write: no reply");
 
-      # Main block r1152-r1283, CRC r1284: read it whole, then two writes back to back.
+      # Main block r1152-r1284: two function 16 writes back to back, the second only if the first was acknowledged.
       - if:
           condition:
             lambda: |-
-              int r = id(ctl_pending_reg);
-              return (r >= 1163 && r <= 1167) || r == 1181 || r == 1252 || r == 1262;
+              return id(ctl_go) && id(ctl_write_a).size() == 67 && id(ctl_write_b).size() == 66;
           then:
-            - modbus_client.read_holding_registers:
+            - lambda: |-
+                id(ctl_half_ok) = false;
+                id(ctl_block_sent) = true;
+                id(ctl_last_block_ms) = millis();
+            - modbus_client.write_multiple_registers:
                 modbus_id: boiler_modbus
                 address: 1
                 start_address: 1152
-                count: 67
+                values: !lambda "return id(ctl_write_a);"
                 on_response:
                   - lambda: |-
-                      if (values.size() == 67) id(ctl_wpart).assign(values.begin(), values.end());
-            - modbus_client.read_holding_registers:
-                modbus_id: boiler_modbus
-                address: 1
-                start_address: 1219
-                count: 66
-                on_response:
+                      id(ctl_half_ok) = true;
+                on_error:
                   - lambda: |-
-                      // CRC-16/MODBUS over the first n registers, each fed low byte first (what the control stores).
-                      auto lochinvar_crc16 = [](const std::vector<uint16_t> &w, size_t n) {
-                        uint16_t c = 0xFFFF;
-                        for (size_t i = 0; i < n; i++)
-                          for (uint8_t x : {uint8_t(w[i] & 0xFF), uint8_t(w[i] >> 8)}) {
-                            c ^= x;
-                            for (int b = 0; b < 8; b++) c = (c & 1) ? (c >> 1) ^ 0xA001 : c >> 1;
-                          }
-                        return c;
-                      };
-                      int r = id(ctl_pending_reg);
-                      if (r < 1152 || r > 1283 || values.size() != 66 || id(ctl_wpart).size() != 67) {
-                        ESP_LOGW("controls", "r%d: main block read failed, not writing", r);
-                        return;
-                      }
-                      std::vector<uint16_t> v = id(ctl_wpart);
-                      v.insert(v.end(), values.begin(), values.end());  // r1152-r1284, 133 registers
-                      if (lochinvar_crc16(v, 132) != v[132]) {
-                        ESP_LOGW("controls", "r%d: main block CRC doesn't check out, not writing", r);
-                        return;
-                      }
-                      v[r - 1152] = (uint16_t) id(ctl_pending_val);
-                      v[132] = lochinvar_crc16(v, 132);
-                      // Split after the change, so a register in either half goes out with the new CRC.
-                      id(ctl_write_a).assign(v.begin(), v.begin() + 67);  // r1152-r1218
-                      id(ctl_write_b).assign(v.begin() + 67, v.end());    // r1219-r1284, with the new CRC
-                      ESP_LOGI("controls", "r%d: writing r1152-r1218 then r1219-r1284, CRC %u", r, v[132]);
-                  - if:
-                      condition:
-                        lambda: |-
-                          return id(ctl_write_a).size() == 67 && id(ctl_write_b).size() == 66;
-                      then:
-                        - modbus_client.write_multiple_registers:
-                            modbus_id: boiler_modbus
-                            address: 1
-                            start_address: 1152
-                            values: !lambda "return id(ctl_write_a);"
-                            on_error:
-                              - lambda: |-
-                                  ESP_LOGW("controls", "main block write 1 refused (exception %d)", (int) exception_code);
-                        - modbus_client.write_multiple_registers:
-                            modbus_id: boiler_modbus
-                            address: 1
-                            start_address: 1219
-                            values: !lambda "return id(ctl_write_b);"
-                            on_response:
-                              - lambda: |-
-                                  ESP_LOGI("controls", "main block write acknowledged");
-                            on_error:
-                              - lambda: |-
-                                  ESP_LOGW("controls", "main block write 2 refused (exception %d)", (int) exception_code);
+                      ESP_LOGW("controls", "main block write 1 refused (exception %d), second half not sent", (int) exception_code);
+                on_no_response:
+                  then:
+                    - lambda: |-
+                        ESP_LOGW("controls", "main block write 1: no reply, second half not sent");
+            - if:
+                condition:
+                  lambda: |-
+                    return id(ctl_half_ok);
+                then:
+                  - modbus_client.write_multiple_registers:
+                      modbus_id: boiler_modbus
+                      address: 1
+                      start_address: 1219
+                      values: !lambda "return id(ctl_write_b);"
+                      on_response:
+                        - lambda: |-
+                            ESP_LOGI("controls", "main block write acknowledged");
+                      on_error:
+                        - lambda: |-
+                            ESP_LOGW("controls", "main block write 2 refused (exception %d)", (int) exception_code);
+                      on_no_response:
+                        then:
+                          - lambda: |-
+                              ESP_LOGW("controls", "main block write 2: no reply");
 
       # Re-read once the control has saved (a block write restarts it for about 2 s).
       - delay: 5s
       - lambda: |-
           id(ctl_pending_reg) = 0;
+          id(ctl_go) = false;
       - script.execute: controls_refresh
 
 interval:
