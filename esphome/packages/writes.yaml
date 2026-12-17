@@ -82,10 +82,6 @@ globals:
   - id: ctl_go
     type: bool
     initial_value: "false"
-  # The first half of a main-block write was acknowledged.
-  - id: ctl_half_ok
-    type: bool
-    initial_value: "false"
   # When the last block write went out (for the 10 minute limit).
   - id: ctl_block_sent
     type: bool
@@ -280,6 +276,14 @@ script:
                       v.insert(v.end(), values.begin(), values.end());  // r1152-r1289, 138 registers
                       id(ctl_snap) = v;
                       id(ctl_snap_base) = 1152;
+                  - script.execute: controls_commit
+                on_error:
+                  - lambda: |-
+                      ESP_LOGW("controls", "read before writing refused (exception %d), not writing", (int) exception_code);
+                on_no_response:
+                  then:
+                    - lambda: |-
+                        ESP_LOGW("controls", "read before writing: no reply, not writing");
       - if:
           condition:
             lambda: |-
@@ -295,6 +299,14 @@ script:
                       if (values.size() != 11) return;
                       id(ctl_snap).assign(values.begin(), values.end());
                       id(ctl_snap_base) = 1600;
+                  - script.execute: controls_commit
+                on_error:
+                  - lambda: |-
+                      ESP_LOGW("controls", "read before writing refused (exception %d), not writing", (int) exception_code);
+                on_no_response:
+                  then:
+                    - lambda: |-
+                        ESP_LOGW("controls", "read before writing: no reply, not writing");
       - if:
           condition:
             lambda: |-
@@ -310,8 +322,28 @@ script:
                       if (values.size() != 1) return;
                       id(ctl_snap).assign(values.begin(), values.end());
                       id(ctl_snap_base) = 1700;
+                  - script.execute: controls_commit
+                on_error:
+                  - lambda: |-
+                      ESP_LOGW("controls", "read before writing refused (exception %d), not writing", (int) exception_code);
+                on_no_response:
+                  then:
+                    - lambda: |-
+                        ESP_LOGW("controls", "read before writing: no reply, not writing");
 
-      # Every check on the fresh read. Sets ctl_go, and for a block write the words to send.
+      # Re-read once the control has saved (a block write restarts it for about 2 s).
+      - delay: 5s
+      - lambda: |-
+          id(ctl_pending_reg) = 0;
+          id(ctl_go) = false;
+      - script.execute: controls_refresh
+
+  # Every check on the fresh read, then the write. Run from the reply to controls_write's last read (the
+  # modbus_client actions don't wait for their replies, so this can't simply follow them in controls_write).
+  - id: controls_commit
+    mode: queued
+    then:
+      # Sets ctl_go, and for a block write the words to send.
       - lambda: |-
           id(ctl_go) = false;
           const int r = id(ctl_pending_reg), val = id(ctl_pending_val);
@@ -457,14 +489,14 @@ script:
                     - lambda: |-
                         ESP_LOGW("controls", "pump block write: no reply");
 
-      # Main block r1152-r1284: two function 16 writes back to back, the second only if the first was acknowledged.
+      # Main block r1152-r1284: two function 16 writes back to back. The second goes out from the first's
+      # acknowledgment, so it is never sent if the first half wasn't taken.
       - if:
           condition:
             lambda: |-
               return id(ctl_go) && id(ctl_write_a).size() == 67 && id(ctl_write_b).size() == 66;
           then:
             - lambda: |-
-                id(ctl_half_ok) = false;
                 id(ctl_block_sent) = true;
                 id(ctl_last_block_ms) = millis();
             - modbus_client.write_multiple_registers:
@@ -473,20 +505,6 @@ script:
                 start_address: 1152
                 values: !lambda "return id(ctl_write_a);"
                 on_response:
-                  - lambda: |-
-                      id(ctl_half_ok) = true;
-                on_error:
-                  - lambda: |-
-                      ESP_LOGW("controls", "main block write 1 refused (exception %d), second half not sent", (int) exception_code);
-                on_no_response:
-                  then:
-                    - lambda: |-
-                        ESP_LOGW("controls", "main block write 1: no reply, second half not sent");
-            - if:
-                condition:
-                  lambda: |-
-                    return id(ctl_half_ok);
-                then:
                   - modbus_client.write_multiple_registers:
                       modbus_id: boiler_modbus
                       address: 1
@@ -502,13 +520,13 @@ script:
                         then:
                           - lambda: |-
                               ESP_LOGW("controls", "main block write 2: no reply");
-
-      # Re-read once the control has saved (a block write restarts it for about 2 s).
-      - delay: 5s
-      - lambda: |-
-          id(ctl_pending_reg) = 0;
-          id(ctl_go) = false;
-      - script.execute: controls_refresh
+                on_error:
+                  - lambda: |-
+                      ESP_LOGW("controls", "main block write 1 refused (exception %d), second half not sent", (int) exception_code);
+                on_no_response:
+                  then:
+                    - lambda: |-
+                        ESP_LOGW("controls", "main block write 1: no reply, second half not sent");
 
 interval:
   - interval: 60s
