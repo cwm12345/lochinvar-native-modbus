@@ -106,3 +106,24 @@ func TestRawRegistersDisabledAndBinaryPayloads(t *testing.T) {
 		}
 	}
 }
+
+// Home Assistant's MQTT discovery has no text_sensor component, so text readings are announced as sensors.
+func TestTextSensorsAnnouncedAsSensors(t *testing.T) {
+	t.Parallel()
+	for _, key := range []string{entities.BoilerStatus, entities.SettingsLastRead} {
+		e, _ := entities.ByKey(key)
+		want := "homeassistant/sensor/lochinvar/" + key + "/config"
+		if got := topics.Config(e); got != want {
+			t.Errorf("%s config topic %q, want %q", key, got, want)
+		}
+	}
+	if got, want := topics.StaleConfigs(), []string{
+		"homeassistant/text_sensor/lochinvar/" + entities.SettingsLastRead + "/config",
+		"homeassistant/text_sensor/lochinvar/" + entities.BoilerStatus + "/config",
+	}; !slices.Equal(got, want) {
+		t.Errorf("stale configs %q, want %q", got, want)
+	}
+	if p := payload(t, entities.SettingsLastRead); p.DeviceClass != "timestamp" {
+		t.Errorf("settings last read device_class %q, want timestamp", p.DeviceClass)
+	}
+}

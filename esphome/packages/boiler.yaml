@@ -15,7 +15,7 @@
 esphome:
   project:
     name: kb1rma.lochinvar-native-modbus
-    version: "0.1.4" # x-release-please-version
+    version: "0.1.5" # x-release-please-version
 
 globals:
   # millis() when Status Code last read 6 (prepurge) or 7 (ignition); 0 = not yet. See Failed Ignitions.
@@ -38,6 +38,23 @@ globals:
     type: uint32_t
     restore_value: true
     initial_value: "0"
+
+# A clock for Settings Last Read, in UTC. SNTP works with the native API and with MQTT. The first
+# settings read after boot usually comes before the clock syncs, so read them once more at the first sync
+# (the same read, not a new one) rather than leave Settings Last Read unknown for 5 min.
+time:
+  - platform: sntp
+    id: boiler_time
+    on_time_sync:
+      - if:
+          condition:
+            lambda: |-
+              static bool done = false;
+              if (done) return false;
+              done = true;
+              return true;
+          then:
+            - component.update: boiler_slow
 
 modbus:
   id: boiler_modbus
@@ -1116,6 +1133,17 @@ text_sensor:
         default: return {"Unknown (" + to_string((int) s) + ")"};
       }
 
+  # When the installer settings read (r1152-r1196) last answered, every 5 min. The other settings reads
+  # (r1197 on) don't move it. Home Assistant ignores a reading that repeats the last one, so a setting's
+  # own "last updated" stays at the last change; this shows the settings are still being read. Set from
+  # the Ramp Delay Enabled lambda.
+  - platform: template
+    id: settings_last_read
+    name: Settings Last Read
+    device_class: timestamp
+    entity_category: diagnostic
+    update_interval: never
+
 binary_sensor:
   - platform: status
     name: Controller Online
@@ -1179,6 +1207,9 @@ binary_sensor:
     address: 1152
     lambda: |-
       if (data.size() != 90) return item->get_state();  // not the r1152-r1196 reply (see "Reply length")
+      // The settings read answered, so stamp Settings Last Read.
+      auto now = id(boiler_time).utcnow();
+      if (now.is_valid()) id(settings_last_read).publish_state(now.strftime("%Y-%m-%dT%H:%M:%SZ"));
       return x;
     register_type: holding
     bitmask: 0x0400

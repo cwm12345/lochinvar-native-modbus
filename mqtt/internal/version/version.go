@@ -2,4 +2,4 @@
 package version
 
 // Version is the mqtt component's version in .release-please-manifest.json.
-const Version = "0.1.4" // x-release-please-version
+const Version = "0.1.5" // x-release-please-version

@@ -55,8 +55,8 @@ never copy the sensors into your own file.
 
    ```yaml
    packages:
-     transport: github://KB1RMA/lochinvar-native-modbus/esphome/packages/usb-ft232.yaml@esphome-v0.1.4 # x-release-please-version
-     boiler: github://KB1RMA/lochinvar-native-modbus/esphome/packages/boiler.yaml@esphome-v0.1.4 # x-release-please-version
+     transport: github://KB1RMA/lochinvar-native-modbus/esphome/packages/usb-ft232.yaml@esphome-v0.1.5 # x-release-please-version
+     boiler: github://KB1RMA/lochinvar-native-modbus/esphome/packages/boiler.yaml@esphome-v0.1.5 # x-release-please-version
    ```
 
 4. Make sure the `esp32:` block uses the ESP-IDF framework (`type: esp-idf`). The USB host needs it.
@@ -97,12 +97,17 @@ wifi:
   password: !secret wifi_password
 
 packages:
-  transport: github://KB1RMA/lochinvar-native-modbus/esphome/packages/usb-ft232.yaml@esphome-v0.1.4 # x-release-please-version
-  boiler: github://KB1RMA/lochinvar-native-modbus/esphome/packages/boiler.yaml@esphome-v0.1.4 # x-release-please-version
+  transport: github://KB1RMA/lochinvar-native-modbus/esphome/packages/usb-ft232.yaml@esphome-v0.1.5 # x-release-please-version
+  boiler: github://KB1RMA/lochinvar-native-modbus/esphome/packages/boiler.yaml@esphome-v0.1.5 # x-release-please-version
 ```
 
 Entities are named after your `friendly_name`, like `sensor.boiler_outlet_temperature` and
 `binary_sensor.boiler_heat_demand`. The [main README](../README.md#what-you-get) lists them all.
+
+The package sets its own clock with SNTP (`time:` with id `boiler_time`), for Settings Last Read. It
+needs to reach an NTP server (`pool.ntp.org` by default). Without one, Settings Last Read stays
+unknown and nothing else changes. At the first sync after boot it reads the installer settings once
+more, so Settings Last Read doesn't wait 5 minutes.
 
 ### Using MQTT instead of the API
 
@@ -175,9 +180,9 @@ Add it under the other two packages:
 
 ```yaml
 packages:
-  transport: github://KB1RMA/lochinvar-native-modbus/esphome/packages/usb-ft232.yaml@esphome-v0.1.4 # x-release-please-version
-  boiler: github://KB1RMA/lochinvar-native-modbus/esphome/packages/boiler.yaml@esphome-v0.1.4 # x-release-please-version
-  writes: github://KB1RMA/lochinvar-native-modbus/esphome/packages/writes.yaml@esphome-v0.1.4 # x-release-please-version
+  transport: github://KB1RMA/lochinvar-native-modbus/esphome/packages/usb-ft232.yaml@esphome-v0.1.5 # x-release-please-version
+  boiler: github://KB1RMA/lochinvar-native-modbus/esphome/packages/boiler.yaml@esphome-v0.1.5 # x-release-please-version
+  writes: github://KB1RMA/lochinvar-native-modbus/esphome/packages/writes.yaml@esphome-v0.1.5 # x-release-please-version
 ```
 
 Then turn on **Allow Writes**. It's with the device's configuration entities in Home Assistant, and it

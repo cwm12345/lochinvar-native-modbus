@@ -63,7 +63,7 @@ All of these show up in Home Assistant under one device.
 | **Timing and ramp** (read every 5 min) | SH1, SH2 and SH3 Offset and Diff, Anti-Cycle Time and Diff, Service Mode Delay, the Boiler, DHW and System Pump Delays, Ramp Delay Enabled, and the time and firing rate limit of each of the 6 ramp delay steps |
 | **Pumps** (read every 5 min) | Boiler Pump Delta T, Boiler Pump Max Volts and Standby Volts (the 0-10 V signal to a variable-speed boiler pump), DHW Circ Pump Offset and Diff, Mod Factor |
 | **Counters** (read every 5 min) | Power On Hours, SH Run Time, SH Cycles, DHW Run Time, DHW Cycles, Ignitions, Ignition Attempts, Failed Ignitions |
-| **Health** | Outlet and Flue Sensor Difference (each sensor has two parts, and the boiler faults if they disagree), Boiler Link OK, Controller Online, and a count of link restarts |
+| **Health** | Outlet and Flue Sensor Difference (each sensor has two parts, and the boiler faults if they disagree), Boiler Link OK, Controller Online, a count of link restarts, and Settings Last Read (when the installer settings, r1152-r1196, were last read) |
 
 Firing Rate uses the boiler's own scale: 10 % is the fan's slowest speed and 100 % its fastest.
 The ramp delay limits use a different one, a share of the fastest fan speed. So a 60 % step limit
@@ -213,6 +213,12 @@ boiler on or off. See [It only reads, unless you opt in to writes](#it-only-read
 
 **Will it work on my Armor, Knight XL, KHN or WHN?** Probably, if it has the same display and port.
 We haven't tested those yet. See [Which boilers this works on](#which-boilers-this-works-on).
+
+**I changed a setting on the boiler. When does Home Assistant show it?** Within 5 minutes. The
+settings are read every 5 minutes, not just at startup. Home Assistant only records a reading when it
+changes, so a setting's "last updated" time can be days old even though it was just read. Check
+Settings Last Read to see when the installer settings (r1152-r1196) were last read. The other
+settings reads don't change it.
 
 **Does it show lockout or fault codes?** Not yet. Our boiler hasn't locked out, so we haven't seen
 one. See [Limits and known problems](#limits-and-known-problems).

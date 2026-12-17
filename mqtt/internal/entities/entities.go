@@ -50,6 +50,7 @@ const (
 	Ignitions        = "ignitions"
 	FailedIgnitions  = "failed_ignitions"
 	BoilerStatus     = "boiler_status"
+	SettingsLastRead = "settings_last_read"
 	ControllerOnline = "controller_online"
 	LinkOK           = "link_ok"
 	LinkReconnects   = "link_reconnects"
@@ -380,6 +381,13 @@ var All = []Entity{
 	},
 
 	// ---- status and the bridge ----
+	// When the installer settings (1152-1196) last answered, so a reading that hasn't changed still shows
+	// it is current. The other settings blocks (1197 on) don't move it. Home Assistant drops repeats of the same value, so the settings' own "last updated"
+	// stays at the first read.
+	{
+		Key: SettingsLastRead, Name: "Settings Last Read", Component: TextSensor, Group: Slow,
+		DeviceClass: "timestamp", EntityCategory: diagnostic,
+	},
 	{Key: BoilerStatus, Name: "Boiler Status", Component: TextSensor, Group: Bridge},
 	{
 		Key: ControllerOnline, Name: "Controller Online", Component: BinarySensor, Group: Bridge,

@@ -33,6 +33,10 @@ func (r *recorder) binary(key string) string { return r.last["lochinvar/binary_s
 
 func (r *recorder) status() string { return r.last["lochinvar/text_sensor/boiler_status/state"] }
 
+func (r *recorder) settingsRead() string {
+	return r.last["lochinvar/text_sensor/settings_last_read/state"]
+}
+
 var t0 = time.Date(2026, 10, 24, 20, 0, 0, 0, time.UTC)
 
 func at(seconds float64) time.Time { return t0.Add(time.Duration(seconds * float64(time.Second))) }
@@ -73,6 +77,7 @@ func TestFirstPollPublishesEverything(t *testing.T) {
 	expect(t, "link", o.last["lochinvar/link"], "online")
 	expect(t, "outlet", o.state("outlet_temp"), "150.0")
 	expect(t, "inlet", o.state("inlet_temp"), "130.0")
+	expect(t, "settings last read", o.settingsRead(), "2026-10-24T20:00:00Z")
 	expect(t, "delta T", o.state("delta_t"), "20.0")
 	expect(t, "outlet sensor diff", o.state("outlet_sensor_diff"), "0.6")
 	expect(t, "flue sensor diff", o.state("flue_sensor_diff"), "0.7")
@@ -360,12 +365,14 @@ func TestSlowBlockExceptionClearsOnlyThatBlock(t *testing.T) {
 	expect(t, "SH1 still read", o.state("setpoint_sh1"), "180")
 	expect(t, "counters still read", o.state("ignition_attempts"), "5109")
 	expect(t, "failed", o.state("failed_ignitions"), "109")
+	expect(t, "settings not read", o.settingsRead(), "")
 
 	f.boiler.SetExceptionAt(bridge.SlowBlocks[0].Start, 0)
 	for s := 5; s <= 300; s += 5 { // a partly failed slow poll waits the full interval
 		f.bridge.Step(at(float64(s)))
 	}
 	expect(t, "SH1 outdoor low back", o.state("sh1_outdoor_low"), "35")
+	expect(t, "settings read again", o.settingsRead(), "2026-10-24T20:05:00Z")
 	if n := slowReads(f.boiler); n != 2 {
 		t.Fatalf("%d slow reads in 5 min, want 2", n)
 	}
@@ -483,6 +490,10 @@ func TestRepublishAll(t *testing.T) {
 		if !slices.Contains(topics, want) {
 			t.Errorf("RepublishAll did not send %s", want)
 		}
+	}
+	if stale := "homeassistant/text_sensor/lochinvar/boiler_status/config"; !slices.Contains(topics, stale) ||
+		f.out.last[stale] != "" {
+		t.Errorf("RepublishAll did not clear %s", stale)
 	}
 	var p discovery.Payload
 	if err := json.Unmarshal([]byte(f.out.last["homeassistant/sensor/lochinvar/outlet_temp/config"]), &p); err != nil {

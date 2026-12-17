@@ -48,9 +48,26 @@ func (t Topics) State(e entities.Entity) string {
 	}
 }
 
-// Config is an entity's discovery topic.
+// Config is an entity's discovery topic. Home Assistant's MQTT discovery has no text_sensor component:
+// a text reading is a sensor there (ESPHome's text_sensor also shows up as one).
 func (t Topics) Config(e entities.Entity) string {
-	return fmt.Sprintf("%s/%s/%s/%s/config", t.DiscoveryPrefix, e.Component, t.DeviceID, e.Key)
+	component := e.Component
+	if component == entities.TextSensor {
+		component = entities.Sensor
+	}
+	return fmt.Sprintf("%s/%s/%s/%s/config", t.DiscoveryPrefix, component, t.DeviceID, e.Key)
+}
+
+// StaleConfigs are the topics where earlier versions announced text readings (under text_sensor/, which
+// Home Assistant ignores). Publish an empty retained message to each to clear it from the broker.
+func (t Topics) StaleConfigs() []string {
+	var out []string
+	for _, e := range entities.All {
+		if e.Component == entities.TextSensor {
+			out = append(out, fmt.Sprintf("%s/%s/%s/%s/config", t.DiscoveryPrefix, e.Component, t.DeviceID, e.Key))
+		}
+	}
+	return out
 }
 
 // Device is the discovery "device" block.

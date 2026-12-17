@@ -16,6 +16,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strconv"
 	"time"
 
@@ -179,6 +180,9 @@ func (b *Bridge) RepublishAll() error {
 		return err
 	}
 	b.pub.Publish(b.topics.Status(), discovery.Online, true)
+	for _, topic := range b.topics.StaleConfigs() {
+		b.pub.Publish(topic, "", true)
+	}
 	for _, m := range msgs {
 		b.pub.Publish(m.Topic, m.Payload, true)
 	}
@@ -382,6 +386,9 @@ func (b *Bridge) pollSlow(now time.Time) error {
 			v[e.Key] = e.Decode(regs[e.Address])
 		}
 		b.set(e.Key, v[e.Key])
+	}
+	if !slices.Contains(failed, SlowBlocks[0]) {
+		b.set(entities.SettingsLastRead, decode.Text(now.UTC().Format(time.RFC3339)))
 	}
 	if b.guard.CountersClean(b.status, now) {
 		b.set(entities.FailedIgnitions, decode.FailedIgnitions(v[entities.IgnitionAttempts], v[entities.Ignitions]))

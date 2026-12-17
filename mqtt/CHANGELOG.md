@@ -1,5 +1,19 @@
 # Changelog
 
+## [0.1.5](https://github.com/KB1RMA/lochinvar-native-modbus/compare/mqtt-v0.1.4...mqtt-v0.1.5) (2026-12-17)
+
+
+### Features
+
+* add Settings Last Read, a timestamp of the last settings read ([ac42403](https://github.com/KB1RMA/lochinvar-native-modbus/commit/ac42403d42168720a2a96b844dd6c02e9fa699f1))
+* read more settings, the DHW counters, the pump block and vacation mode ([352ea36](https://github.com/KB1RMA/lochinvar-native-modbus/commit/352ea36be1d868cac41dd248c37eb12ec01101f4))
+* read more settings, the DHW counters, the pump block and vacation mode ([008fa58](https://github.com/KB1RMA/lochinvar-native-modbus/commit/008fa58db052d51d669fdb72e15dfed1f1c8da57))
+
+
+### Bug Fixes
+
+* address review of Settings Last Read ([fecddec](https://github.com/KB1RMA/lochinvar-native-modbus/commit/fecddeca17f6e50aa53ba7db7de96c5f42c5b85e))
+
 ## [0.1.4](https://github.com/KB1RMA/lochinvar-native-modbus/compare/mqtt-v0.1.3...mqtt-v0.1.4) (2026-12-07)
 
 
