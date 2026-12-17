@@ -22,10 +22,11 @@
 #     reads the whole block, checks its CRC, changes the one register, recomputes the CRC and writes the
 #     block back: the main block in two function 16 writes back to back (r1152-r1218, then r1219-r1284 with
 #     the CRC), the pump block in one. The control then saves and restarts for about 2 s, the same as a save
-#     at the display, so the boiler's link drops for up to a minute. A partial write or a wrong CRC is
-#     acknowledged and dropped, so a failed write changes nothing.
+#     at the display, so the boiler's link drops for up to a minute. A block with a wrong CRC is acknowledged
+#     and dropped (seen on a WHB399N). Every write re-sends the whole block, so registers that aren't on the
+#     list (limits, fan speeds, freeze protection) go back out too, unchanged, exactly as just read.
 #
-# Rules kept in code (tools/check_esphome.py checks them in CI):
+# Rules kept in code (tools/check_esphome.py checks how they're wired, tools/test_writes.py runs the checks):
 #   - Only the registers in WHITELIST below can be written, each only inside its range. Anything else is
 #     refused and logged. High limits, fan speeds, ignition and freeze protection are never on the list.
 #   - Nothing is written while Allow Writes is off.
@@ -38,9 +39,11 @@
 #     degrees. The SH1 curve must stay in order: Outdoor Low below Outdoor High, the setpoint at Outdoor Low
 #     at or above the one at Outdoor High, Outdoor Shutdown above Outdoor Low.
 #   - Block writes (each a save and restart of the control) are limited to one every 10 minutes, counted from
-#     boot too, so none goes out in the first 10 minutes after the ESP starts. The plain registers have no
-#     limit: they don't save or restart anything.
+#     boot too, so none goes out in the first 10 minutes after the ESP starts, and wait while the burner is
+#     lit or wanted (Flame Present, Burner Request). The plain registers have neither limit: they don't save
+#     or restart anything.
 #   - If the first half of a main-block write isn't acknowledged, the second half isn't sent.
+#   - One write at a time: each waits for the one before to be acknowledged, refused or dropped (30 s).
 #   - Every number re-reads the boiler after a write; the state shown is what the boiler holds, never the
 #     value asked for.
 #   - Nothing writes at boot.
@@ -79,15 +82,20 @@ globals:
   - id: ctl_snap_base
     type: int
     initial_value: "0"
-  # Set by controls_check when every check passed and the write may go out.
+  # Set by controls_commit when every check passed and the write may go out.
   - id: ctl_go
     type: bool
     initial_value: "false"
-  # When the last block write went out (for the 10 minute limit). Counts as sent at boot (millis() 0), so
-  # no block write goes out in the first 10 minutes after a start and a boot loop can't repeat saves.
-  - id: ctl_block_sent
+  # A write is in progress (from the whitelist check until it is acknowledged, refused or dropped), and
+  # whether controls_commit has run for it. controls_write waits on ctl_busy, so writes never overlap.
+  - id: ctl_busy
     type: bool
-    initial_value: "true"
+    initial_value: "false"
+  - id: ctl_committed
+    type: bool
+    initial_value: "false"
+  # millis() when the last block write went out, for the 10 minute limit. 0 at boot counts as one, so no
+  # block write goes out in the first 10 minutes after a start and a boot loop can't repeat saves.
   - id: ctl_last_block_ms
     type: uint32_t
     initial_value: "0"
@@ -100,7 +108,7 @@ globals:
     initial_value: "false"
 
 script:
-  # Read every register the controls show, then publish them. Runs every minute and after each write.
+  # Read every register the controls show, then publish them. Runs every 5 min and after each write.
   # Each modbus_client action is its own device on the hub, so its reply comes back to it alone.
   - id: controls_refresh
     mode: single
@@ -204,7 +212,7 @@ script:
           }
 
   # Write one whitelisted setting. raw is the register value, already encoded. Every check is repeated here,
-  # whatever called it.
+  # whatever called it. Queued, and each run waits for its write to finish, so writes never overlap.
   - id: controls_write
     mode: queued
     parameters:
@@ -236,10 +244,12 @@ script:
           const bool allowed = id(ctl_allow_writes).state;
           const bool block = !((reg >= 1286 && reg <= 1289) || reg == 1700);
           const uint32_t since = millis() - id(ctl_last_block_ms);
-          const bool cooling = block && id(ctl_block_sent) && since < 600000;
+          const bool cooling = block && since < 600000;
           const bool ok = listed && allowed && id(ctl_fw_ok) && !cooling;
           id(ctl_pending_reg) = ok ? reg : 0;
           id(ctl_pending_val) = ok ? raw : 0;
+          id(ctl_busy) = ok;
+          id(ctl_committed) = false;
           id(ctl_go) = false;
           id(ctl_snap).clear();
           id(ctl_write_a).clear();
@@ -251,7 +261,8 @@ script:
           else if (cooling) ESP_LOGW("controls", "refused: r%d = %d, one block write per 10 min, try again in %u s", reg, raw, (unsigned) ((600000 - since) / 1000));
           else ESP_LOGI("controls", "r%d = %d: reading it again before writing", reg, raw);
 
-      # Read the register again, with its block, just before writing.
+      # Read the register again, with its block, just before writing. The reply handlers only store what came
+      # back; controls_commit decides, and refuses anything short or missing.
       - if:
           condition:
             lambda: |-
@@ -273,19 +284,22 @@ script:
                 count: 71
                 on_response:
                   - lambda: |-
-                      if (values.size() != 71 || id(ctl_wpart).size() != 67) return;
-                      std::vector<uint16_t> v = id(ctl_wpart);
-                      v.insert(v.end(), values.begin(), values.end());  // r1152-r1289, 138 registers
-                      id(ctl_snap) = v;
-                      id(ctl_snap_base) = 1152;
+                      if (values.size() == 71 && id(ctl_wpart).size() == 67) {
+                        std::vector<uint16_t> v = id(ctl_wpart);
+                        v.insert(v.end(), values.begin(), values.end());  // r1152-r1289, 138 registers
+                        id(ctl_snap) = v;
+                        id(ctl_snap_base) = 1152;
+                      }
                   - script.execute: controls_commit
                 on_error:
                   - lambda: |-
                       ESP_LOGW("controls", "read before writing refused (exception %d), not writing", (int) exception_code);
+                      id(ctl_busy) = false;
                 on_no_response:
                   then:
                     - lambda: |-
                         ESP_LOGW("controls", "read before writing: no reply, not writing");
+                        id(ctl_busy) = false;
       - if:
           condition:
             lambda: |-
@@ -298,17 +312,20 @@ script:
                 count: 11
                 on_response:
                   - lambda: |-
-                      if (values.size() != 11) return;
-                      id(ctl_snap).assign(values.begin(), values.end());
-                      id(ctl_snap_base) = 1600;
+                      if (values.size() == 11) {
+                        id(ctl_snap).assign(values.begin(), values.end());
+                        id(ctl_snap_base) = 1600;
+                      }
                   - script.execute: controls_commit
                 on_error:
                   - lambda: |-
                       ESP_LOGW("controls", "read before writing refused (exception %d), not writing", (int) exception_code);
+                      id(ctl_busy) = false;
                 on_no_response:
                   then:
                     - lambda: |-
                         ESP_LOGW("controls", "read before writing: no reply, not writing");
+                        id(ctl_busy) = false;
       - if:
           condition:
             lambda: |-
@@ -321,23 +338,34 @@ script:
                 count: 1
                 on_response:
                   - lambda: |-
-                      if (values.size() != 1) return;
-                      id(ctl_snap).assign(values.begin(), values.end());
-                      id(ctl_snap_base) = 1700;
+                      if (values.size() == 1) {
+                        id(ctl_snap).assign(values.begin(), values.end());
+                        id(ctl_snap_base) = 1700;
+                      }
                   - script.execute: controls_commit
                 on_error:
                   - lambda: |-
                       ESP_LOGW("controls", "read before writing refused (exception %d), not writing", (int) exception_code);
+                      id(ctl_busy) = false;
                 on_no_response:
                   then:
                     - lambda: |-
                         ESP_LOGW("controls", "read before writing: no reply, not writing");
+                        id(ctl_busy) = false;
 
-      # Re-read once the control has saved (a block write restarts it for about 2 s).
-      - delay: 5s
+      # Wait until the write is done or refused (every path clears ctl_busy), give a block write's restart a
+      # moment, then re-read. A write that hasn't finished in 30 s is dropped: controls_commit won't act on it.
+      - wait_until:
+          condition:
+            lambda: |-
+              return !id(ctl_busy);
+          timeout: 30s
       - lambda: |-
+          if (id(ctl_busy)) ESP_LOGW("controls", "r%d: write didn't finish in 30 s, dropped", id(ctl_pending_reg));
+          id(ctl_busy) = false;
           id(ctl_pending_reg) = 0;
           id(ctl_go) = false;
+      - delay: 3s
       - script.execute: controls_refresh
 
   # Every check on the fresh read, then the write. Run from the reply to controls_write's last read (the
@@ -345,17 +373,37 @@ script:
   - id: controls_commit
     mode: queued
     then:
-      # Sets ctl_go, and for a block write the words to send.
+      # Sets ctl_go, and for a block write the words to send. Any refusal ends the write (ctl_busy off).
       - lambda: |-
           id(ctl_go) = false;
           const int r = id(ctl_pending_reg), val = id(ctl_pending_val);
-          if (r == 0) return;
+          // Only once per write, and only for a write still waiting on it.
+          if (r == 0 || !id(ctl_busy) || id(ctl_committed)) return;
+          id(ctl_committed) = true;
+          auto stop = [&]() { id(ctl_busy) = false; };
           const bool pump = r == 1608, vac = r == 1700, plain = (r >= 1286 && r <= 1289) || vac;
+          // Allow Writes and the block-write limit again, as they are now.
+          if (!id(ctl_allow_writes).state) {
+            ESP_LOGW("controls", "r%d: Allow Writes was turned off, not writing", r);
+            return stop();
+          }
+          if (!plain && millis() - id(ctl_last_block_ms) < 600000) {
+            ESP_LOGW("controls", "r%d: one block write per 10 min, not writing", r);
+            return stop();
+          }
+          // A block write restarts the control, so not while the burner is lit or wanted (prepurge, ignition).
+          if (!plain) {
+            const bool known = id(flame_present).has_state() && id(burner_request).has_state();
+            if (!known || id(flame_present).state || id(burner_request).state) {
+              ESP_LOGW("controls", "r%d: burner is on or about to light (or not read yet), block writes wait until it's off", r);
+              return stop();
+            }
+          }
           const auto &v = id(ctl_snap);
           const int base = id(ctl_snap_base);
           if (v.size() != (pump ? 11u : vac ? 1u : 138u)) {
             ESP_LOGW("controls", "r%d: read before writing failed, not writing", r);
-            return;
+            return stop();
           }
           // CRC-16/MODBUS over the first n registers, each fed low byte first (what the control stores).
           auto lochinvar_crc16 = [](const std::vector<uint16_t> &w, size_t n) {
@@ -369,7 +417,7 @@ script:
           };
           if (!vac && lochinvar_crc16(v, pump ? 10 : 132) != v[pump ? 10 : 132]) {
             ESP_LOGW("controls", "r%d: block CRC doesn't check out, not writing", r);
-            return;
+            return stop();
           }
           auto at = [&](int a) -> int { return v[a - base]; };
           auto degf = [](int raw) -> int { return (int) lroundf(((raw & 0x7FFF) - 9468) / 25.0f); };
@@ -391,25 +439,29 @@ script:
             }
           if (!sane) {
             ESP_LOGW("controls", "r%d reads %d, not something it can hold: not writing (different register layout?)", r, cur);
-            return;
+            return stop();
           }
           if (cur == val) {
             ESP_LOGI("controls", "r%d already holds %d, nothing to write", r, val);
-            return;
+            return stop();
           }
           // The boiler's own limits, in whole degrees: TANK MAX SETPT r1188, MIN and MAX SH SETPT r1189-r1190.
           if (r == 1286) {
             int tmax = degf(at(1188));
-            if (tmax < 100 || tmax > 200 || degf(val) > tmax) {
+            if (tmax < 100 || tmax > 200) {
+              ESP_LOGW("controls", "r1286: TANK MAX SETPT reads %d F, not plausible, not writing", tmax);
+              return stop();
+            }
+            if (degf(val) > tmax) {
               ESP_LOGW("controls", "r1286: %d F is above the boiler's TANK MAX SETPT (%d F), not writing", degf(val), tmax);
-              return;
+              return stop();
             }
           }
           if ((r >= 1287 && r <= 1289) || r == 1164 || r == 1166) {
             int lo = degf(at(1189)), hi = degf(at(1190));
             if (lo < 32 || hi > 240 || lo >= hi || degf(val) < lo || degf(val) > hi) {
               ESP_LOGW("controls", "r%d: %d F is outside the boiler's SH setpoint limits (%d-%d F), not writing", r, degf(val), lo, hi);
-              return;
+              return stop();
             }
           }
           // The SH1 outdoor reset curve stays in order with the new value in place.
@@ -421,7 +473,7 @@ script:
             if (!(c[0] < c[2] && c[1] >= c[3] && c[4] > c[0])) {
               ESP_LOGW("controls", "r%d: SH1 curve would be out of order (low %d F / %d F, high %d F / %d F, shutdown %d F), not writing",
                        r, c[0], c[1], c[2], c[3], c[4]);
-              return;
+              return stop();
             }
           }
           if (pump) {
@@ -458,13 +510,16 @@ script:
                 on_response:
                   - lambda: |-
                       ESP_LOGI("controls", "write acknowledged");
+                      id(ctl_busy) = false;
                 on_error:
                   - lambda: |-
                       ESP_LOGW("controls", "write refused by the boiler (exception %d)", (int) exception_code);
+                      id(ctl_busy) = false;
                 on_no_response:
                   then:
                     - lambda: |-
                         ESP_LOGW("controls", "write: no reply");
+                        id(ctl_busy) = false;
 
       # Pump block r1600-r1610: one function 16 write.
       - if:
@@ -473,7 +528,6 @@ script:
               return id(ctl_go) && id(ctl_pending_reg) == 1608 && id(ctl_write_a).size() == 11;
           then:
             - lambda: |-
-                id(ctl_block_sent) = true;
                 id(ctl_last_block_ms) = millis();
             - modbus_client.write_multiple_registers:
                 modbus_id: boiler_modbus
@@ -483,13 +537,16 @@ script:
                 on_response:
                   - lambda: |-
                       ESP_LOGI("controls", "pump block write acknowledged");
+                      id(ctl_busy) = false;
                 on_error:
                   - lambda: |-
                       ESP_LOGW("controls", "pump block write refused (exception %d)", (int) exception_code);
+                      id(ctl_busy) = false;
                 on_no_response:
                   then:
                     - lambda: |-
                         ESP_LOGW("controls", "pump block write: no reply");
+                        id(ctl_busy) = false;
 
       # Main block r1152-r1284: two function 16 writes back to back. The second goes out from the first's
       # acknowledgment, so it is never sent if the first half wasn't taken.
@@ -499,7 +556,6 @@ script:
               return id(ctl_go) && id(ctl_write_a).size() == 67 && id(ctl_write_b).size() == 66;
           then:
             - lambda: |-
-                id(ctl_block_sent) = true;
                 id(ctl_last_block_ms) = millis();
             - modbus_client.write_multiple_registers:
                 modbus_id: boiler_modbus
@@ -507,31 +563,46 @@ script:
                 start_address: 1152
                 values: !lambda "return id(ctl_write_a);"
                 on_response:
-                  - modbus_client.write_multiple_registers:
-                      modbus_id: boiler_modbus
-                      address: 1
-                      start_address: 1219
-                      values: !lambda "return id(ctl_write_b);"
-                      on_response:
+                  - if:
+                      condition:
+                        lambda: |-
+                          return id(ctl_busy) && id(ctl_write_b).size() == 66;
+                      then:
+                        - modbus_client.write_multiple_registers:
+                            modbus_id: boiler_modbus
+                            address: 1
+                            start_address: 1219
+                            values: !lambda "return id(ctl_write_b);"
+                            on_response:
+                              - lambda: |-
+                                  ESP_LOGI("controls", "main block write acknowledged");
+                                  id(ctl_busy) = false;
+                            on_error:
+                              - lambda: |-
+                                  ESP_LOGW("controls", "main block write 2 refused (exception %d)", (int) exception_code);
+                                  id(ctl_busy) = false;
+                            on_no_response:
+                              then:
+                                - lambda: |-
+                                    ESP_LOGW("controls", "main block write 2: no reply");
+                                    id(ctl_busy) = false;
+                      else:
                         - lambda: |-
-                            ESP_LOGI("controls", "main block write acknowledged");
-                      on_error:
-                        - lambda: |-
-                            ESP_LOGW("controls", "main block write 2 refused (exception %d)", (int) exception_code);
-                      on_no_response:
-                        then:
-                          - lambda: |-
-                              ESP_LOGW("controls", "main block write 2: no reply");
+                            ESP_LOGW("controls", "main block write 1 acknowledged too late, second half not sent");
+                            id(ctl_busy) = false;
                 on_error:
                   - lambda: |-
                       ESP_LOGW("controls", "main block write 1 refused (exception %d), second half not sent", (int) exception_code);
+                      id(ctl_busy) = false;
                 on_no_response:
                   then:
                     - lambda: |-
                         ESP_LOGW("controls", "main block write 1: no reply, second half not sent");
+                        id(ctl_busy) = false;
 
+# Every 5 min, like boiler.yaml's settings reads, so a change made at the display shows up here too.
 interval:
-  - interval: 60s
+  - interval: 5min
     then:
       - script.execute: controls_refresh
 

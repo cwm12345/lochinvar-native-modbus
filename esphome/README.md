@@ -204,7 +204,8 @@ What you can change:
 | Boiler Pump Standby Volts | r1608 | 0-3.0 V | Whole pump block |
 
 Nothing else can be written. High limits, fan speeds, ignition and freeze protection are never on the list,
-and a value outside its range is refused. The boiler's own limits apply too: the tank setpoint can't go above
+and a value outside its range is refused. (A block write does send the rest of its block back too, unchanged,
+exactly as just read.) The boiler's own limits apply too: the tank setpoint can't go above
 TANK MAX SETPT, the SH setpoints (and the setpoints on the SH1 curve) stay between MIN and MAX SH SETPT, and
 the SH1 curve has to stay in order (Outdoor Low below Outdoor High, and so on).
 
@@ -219,11 +220,15 @@ What to expect:
   there. So the ESP reads the whole block, checks its checksum, changes the one value, works out the new
   checksum and writes the block back. The boiler then saves and restarts its control for about 2 s, the
   same as when you save a setting at the display. The link drops for up to a minute and the readings come
-  back by themselves. We've only made block changes with the burner off. Because each one is a save and a
-  restart, block changes are limited to one every 10 minutes, and none in the first 10 minutes after the
-  ESP starts; a change sooner than that is refused and the log says when to try again. Don't put these on a frequent automation.
-- If the checksum read from the boiler doesn't add up, nothing is written. A write the boiler doesn't
-  accept changes nothing.
+  back by themselves. Because each one is a save and a restart, block changes wait while the burner is lit
+  or about to light (Flame Present, Burner Request), and are limited to one every 10 minutes, none in the
+  first 10 minutes after the ESP starts. A change that comes too soon or while the burner is on is refused
+  and the log says why; try again later. Don't put these on a frequent automation.
+- If the checksum read from the boiler doesn't add up, nothing is written. A block sent with a wrong
+  checksum is acknowledged and dropped by the boiler, so it changes nothing.
+- One change at a time: each waits for the one before it to finish.
+- The settings here are read every 5 minutes (and right after a change), so a change made at the display
+  shows up within 5 minutes.
 - The number in Home Assistant is what the boiler reports after the write, not what you typed. If it
   doesn't change, check the ESP log.
 - Nothing is written when the ESP starts up.

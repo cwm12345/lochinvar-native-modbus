@@ -22,8 +22,10 @@ Keep findings in the map, README or CLAUDE.md; the history of how they were foun
   only through template entities, only registers in its WHITELIST table and inside their ranges, only while
   its Allow Writes switch is on, never at boot, and only to a 938 control (firmware string r30-r44). Before each
   write it re-reads the register and its block: CRC must check, the current value must be in its SANE range,
-  no-op writes are skipped, the boiler's own limits (r1188, r1189-r1190) and the SH1 curve order apply, and
-  block writes (a save and restart each) are limited to one per 10 min, counted from boot too. `tools/check_esphome.py` enforces all of that. Never add
+  no-op writes are skipped, the boiler's own limits (r1188, r1189-r1190) and the SH1 curve order apply. Block
+  writes (a save and restart each) are limited to one per 10 min, counted from boot, and wait while the burner
+  is lit or wanted. `tools/check_esphome.py` checks how the gate is wired; `tools/test_writes.py` compiles the
+  checks and runs them, and must catch every broken version in its MUTATIONS list. Never add
   limits, fans, ignition or freeze settings to the whitelist, and never put a write path in `boiler.yaml`,
   the transports or the container. The rule above still holds for sessions here: no writes from scripts or probes.
 - Ask before transmitting anything new to the boiler.
@@ -79,7 +81,8 @@ root README) release neither.
   at the block's first register, is acknowledged and ignored. What works: the whole block from its first
   register with a correct CRC last (the main block is 133 registers, over the 123 a function 16 may carry, so
   two writes back to back: 1152-1218, then 1219-1284). The control then saves and restarts for about 2 s
-  (r84 = 1) and the link drops for 30-45 s, the same as a save at the display.
+  (r84 = 1) and the link drops for 30-45 s, the same as a save at the display. A whole block with a wrong CRC
+  is acknowledged and dropped. Sending only the first half of the main block has not been tried.
 
 ## Known gotchas
 

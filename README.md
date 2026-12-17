@@ -104,7 +104,7 @@ write them. Out of the box, this project only ever sends the read command (funct
 **Optional writes (ESPHome only).** A separate package, `writes.yaml`, can change a short list of settings:
 the SH1-SH3 and DHW set points, the SH1 outdoor reset curve, Boost Temperature, two pump settings and
 Vacation Mode. You only get it if you add it to your config yourself, and it writes nothing until you turn
-on its **Allow Writes** switch. Limits, fans, ignition and freeze protection are never written. See
+on its **Allow Writes** switch. Limits, fans, ignition and freeze protection aren't on its list. See
 [Changing settings](esphome/README.md#changing-settings-opt-in-writes) before you add it.
 
 The boiler's display and buttons keep working as normal while the bridge is plugged in.
