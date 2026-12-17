@@ -23,7 +23,10 @@
 #     reads the whole block, checks its CRC, changes the one register, recomputes the CRC and writes the
 #     block back: the main block in two function 16 writes back to back (r1152-r1218, then r1219-r1284 with
 #     the CRC), the pump block in one. The control then saves and restarts for about 2 s, the same as a save
-#     at the display, so the boiler's link drops for up to a minute. A block with a wrong CRC is acknowledged
+#     at the display, so the boiler's link drops for up to a minute. The restart also forgets that the burner
+#     was being held off: with a heat call on and the water inside its on/off band, it lights at once and
+#     runs to the top of the band (seen on a WHB399N: one more ignition, 15 s to 2 min, every block write).
+#     A block with a wrong CRC is acknowledged
 #     and dropped (seen on a WHB399N). Every write re-sends the whole block, so registers that aren't on the
 #     list (limits, fan speeds, freeze protection) go back out too, unchanged, exactly as just read.
 #

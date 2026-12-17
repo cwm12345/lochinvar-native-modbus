@@ -81,7 +81,9 @@ root README) release neither.
   at the block's first register, is acknowledged and ignored. What works: the whole block from its first
   register with a correct CRC last (the main block is 133 registers, over the 123 a function 16 may carry, so
   two writes back to back: 1152-1218, then 1219-1284). The control then saves and restarts for about 2 s
-  (r84 = 1) and the link drops for 30-45 s, the same as a save at the display. A whole block with a wrong CRC
+  (r84 = 1) and the link drops for 30-45 s, the same as a save at the display. With a heat call on, the
+  restart drops the held-off state and the burner lights once and runs to its off point (one ignition per
+  block write, 14 of 14 on 12/16). A whole block with a wrong CRC
   is acknowledged and dropped. Sending only the first half of the main block has not been tried.
 
 ## Known gotchas

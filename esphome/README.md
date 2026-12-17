@@ -221,7 +221,9 @@ What to expect:
   there. So the ESP reads the whole block, checks its checksum, changes the one value, works out the new
   checksum and writes the block back. The boiler then saves and restarts its control for about 2 s, the
   same as when you save a setting at the display. The link drops for up to a minute and the readings come
-  back by themselves. Because each one is a save and a restart, block changes wait while the burner is lit
+  back by themselves. If a zone is calling, the restart also makes the burner light once and run up to its
+  off point (15 s to 2 min on ours), even if it was holding off: one more ignition per block change.
+  Because each one is a save and a restart, block changes wait while the burner is lit
   or about to light (Flame Present, Burner Request), and are limited to one every 10 minutes, none in the
   first 10 minutes after the ESP starts. A change that comes too soon or while the burner is on is refused
   and the log says why; try again later. Don't put these on a frequent automation.
